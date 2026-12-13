@@ -142,7 +142,145 @@ export const Call3GapContextSchema = {
   }
 };
 
+const LedgerEntrySchema = {
+  type: 'object',
+  additionalProperties: true,
+  properties: {
+    id: { type: 'string', maxLength: 80 },
+    field: { type: 'string', maxLength: 300 },
+    value: { type: 'string', maxLength: 1000 },
+    reason: { type: 'string', maxLength: 600 },
+    resolvedId: { type: 'string', maxLength: 120 },
+    source: { type: 'string', maxLength: 40 },
+    timestamp: { type: 'string', maxLength: 60 }
+  }
+};
+
+export const AnalysisRecheckSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['replyText', 'result'],
+  properties: {
+    replyText: { type: 'string', minLength: 1, maxLength: 12000 },
+    result: { type: 'object' },
+    forceDegraded: { type: 'boolean' }
+  }
+};
+
+export const BriefUpdateSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['result'],
+  properties: {
+    projectTitle: { type: 'string', minLength: 1, maxLength: 200 },
+    projectType: {
+      type: 'string',
+      enum: ['website', 'mobile_app', 'ui_ux_design', 'api_backend', 'ai_ml', 'general']
+    },
+    projectStatus: { type: 'string', enum: ['draft', 'in_review', 'shared', 'archived'] },
+    tags: {
+      type: 'array',
+      maxItems: 8,
+      items: { type: 'string', minLength: 1, maxLength: 32 }
+    },
+    archived: { type: 'boolean' },
+    versionLabel: { type: 'string', maxLength: 80 },
+    rawPrompt: { type: 'string', maxLength: 25000 },
+    result: { type: 'object' },
+    userOverrides: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        projectTitle: { type: 'string', maxLength: 200 },
+        targetDeadline: { type: 'string', maxLength: 160 },
+        budget: { type: 'string', maxLength: 160 },
+        definitionOfDone: { type: 'string', maxLength: 300 }
+      }
+    },
+    assumptionLedger: { type: 'array', maxItems: 200, items: LedgerEntrySchema },
+    note: { type: 'string', maxLength: 300 },
+    autosave: { type: 'boolean' }
+  }
+};
+
+export const BriefMetaUpdateSchema = {
+  type: 'object',
+  additionalProperties: false,
+  minProperties: 1,
+  properties: {
+    projectTitle: { type: 'string', minLength: 1, maxLength: 200 },
+    projectType: {
+      type: 'string',
+      enum: ['website', 'mobile_app', 'ui_ux_design', 'api_backend', 'ai_ml', 'general']
+    },
+    projectStatus: { type: 'string', enum: ['draft', 'in_review', 'shared', 'archived'] },
+    tags: {
+      type: 'array',
+      maxItems: 8,
+      items: { type: 'string', minLength: 1, maxLength: 32 }
+    },
+    archived: { type: 'boolean' }
+  }
+};
+
+export const VersionCreateSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    label: { type: 'string', maxLength: 80 },
+    note: { type: 'string', maxLength: 300 }
+  }
+};
+
+export const VersionUpdateSchema = {
+  type: 'object',
+  additionalProperties: false,
+  minProperties: 1,
+  properties: {
+    label: { type: 'string', maxLength: 80 },
+    note: { type: 'string', maxLength: 300 },
+    pinned: { type: 'boolean' }
+  }
+};
+
+export const VersionRestoreSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    label: { type: 'string', maxLength: 80 },
+    note: { type: 'string', maxLength: 300 }
+  }
+};
+
+export const ShareToggleSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['enabled'],
+  properties: {
+    enabled: { type: 'boolean' }
+  }
+};
+
+export const VoiceTranscribeSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['audio', 'mimeType'],
+  properties: {
+    audio: { type: 'string', minLength: 16, maxLength: 7000000 },
+    mimeType: { type: 'string', minLength: 3, maxLength: 120 },
+    language: { type: 'string', maxLength: 20 }
+  }
+};
+
 export const validateAnalysisInput = ajv.compile(AnalysisInputSchema);
+export const validateAnalysisRecheck = ajv.compile(AnalysisRecheckSchema);
+export const validateBriefUpdate = ajv.compile(BriefUpdateSchema);
+export const validateBriefMetaUpdate = ajv.compile(BriefMetaUpdateSchema);
+export const validateVersionCreate = ajv.compile(VersionCreateSchema);
+export const validateVersionUpdate = ajv.compile(VersionUpdateSchema);
+export const validateVersionRestore = ajv.compile(VersionRestoreSchema);
+export const validateShareToggle = ajv.compile(ShareToggleSchema);
+export const validateVoiceTranscribe = ajv.compile(VoiceTranscribeSchema);
 export const validateCall1Extraction = ajv.compile(Call1ExtractionSchema);
 export const validateCall2Verdict = ajv.compile(Call2VerdictSchema);
 export const validateCall3GapContext = ajv.compile(Call3GapContextSchema);

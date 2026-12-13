@@ -1,8 +1,57 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Bookmark, Trash2, ArrowRight, LogIn, UserPlus, RefreshCw, CheckCircle2 } from 'lucide-react';
+import {
+  History,
+  Trash2,
+  ArrowRight,
+  LogIn,
+  UserPlus,
+  RefreshCw,
+  CheckCircle2,
+  Clock,
+  Search,
+  Settings,
+  X
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
+import { groupHistory, formatHistoryTime } from '../utils/historyGroups.js';
+import ProjectSettingsModal from '../components/ProjectSettingsModal.jsx';
+import {
+  PROJECT_TYPES,
+  PROJECT_TYPE_LABELS,
+  PROJECT_STATUSES,
+  PROJECT_STATUS_LABELS,
+  deriveProjectSummary
+} from '../../../shared/projectMeta.js';
 
+const RESUME_KEY = 'briefready_resume_v1';
+
+function summarize(brief) {
+  const meta = deriveProjectSummary(brief);
+  return {
+    ...brief,
+    projectType: meta.projectType,
+    projectTypeLabel: meta.projectTypeLabel,
+    projectStatus: meta.projectStatus,
+    projectStatusLabel: meta.projectStatusLabel,
+    versionTag: meta.versionTag,
+    tags: meta.tags,
+    openCount: meta.openCount
+  };
+}
+
+function statusTone(status) {
+  if (status === 'shared') return 'br-badge-user';
+  if (status === 'archived') return 'br-badge-missing';
+  if (status === 'in_review') return 'br-badge-unclear';
+  return 'br-badge-mono';
+}
+
+/**
+ * Project library: search and filters first, then a compact resume card, then
+ * grouped projects. Full briefs are fetched only when a project is opened, so
+ * the list stays lightweight even with a long history.
+ */
 export default function SavedBriefsPage() {
   const { authToken, currentUser, authLoading } = useAuth();
   const navigate = useNavigate();
@@ -12,6 +61,13 @@ export default function SavedBriefsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [sort, setSort] = useState('recent');
+  const [openingId, setOpeningId] = useState(null);
+  const [settingsBrief, setSettingsBrief] = useState(null);
+  const [savingMeta, setSavingMeta] = useState(false);
+  const [metaError, setMetaError] = useState(null);
 
   const fetchBriefs = useCallback(async () => {
     if (!authToken) return;
@@ -22,8 +78,8 @@ export default function SavedBriefsPage() {
         headers: { Authorization: `Bearer ${authToken}` }
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not load briefs.');
-      setBriefs(data.briefs || []);
+      if (!res.ok) throw new Error(data.error || 'Could not load your projects.');
+      setBriefs((data.briefs || []).map(summarize));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -36,34 +92,134 @@ export default function SavedBriefsPage() {
     else setBriefs([]);
   }, [authToken, fetchBriefs]);
 
-  async function handleDelete(id) {
+  async function handleDelete(brief) {
     if (!authToken) return;
+    if (!window.confirm(`Delete “${brief.projectTitle}” from your history? This cannot be undone.`)) {
+      return;
+    }
     try {
-      const res = await fetch(`/api/briefs/${id}`, {
+      const res = await fetch(`/api/briefs/${brief._id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${authToken}` }
       });
-      if (res.ok) setBriefs((prev) => prev.filter((b) => b._id !== id));
-    } catch {
-      setError('Failed to delete brief.');
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Could not delete this project.');
+      }
+      setBriefs((prev) => prev.filter((item) => item._id !== brief._id));
+      try {
+        const raw = localStorage.getItem(RESUME_KEY);
+        if (raw && JSON.parse(raw)?.id === brief._id) localStorage.removeItem(RESUME_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to delete project.');
     }
   }
 
-  function handleLoadIntoWorkspace(brief) {
-    navigate('/workspace', {
-      state: { loadedPrompt: brief.rawPrompt, loadedTitle: brief.projectTitle }
-    });
+  async function handleSaveMeta(patch) {
+    if (!authToken || !settingsBrief) return;
+    setSavingMeta(true);
+    setMetaError(null);
+    try {
+      const res = await fetch(`/api/briefs/${settingsBrief._id}/meta`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify(patch)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not update this project.');
+      const record = data.brief || {};
+      setBriefs((prev) =>
+        prev.map((brief) =>
+          brief._id === settingsBrief._id
+            ? summarize({
+                ...brief,
+                projectTitle: record.projectTitle || brief.projectTitle,
+                projectType: record.projectType || brief.projectType,
+                projectStatus: record.projectStatus || brief.projectStatus,
+                archived: record.archived ?? brief.archived,
+                tags: record.tags ?? brief.tags,
+                updatedAt: record.updatedAt || brief.updatedAt
+              })
+            : brief
+        )
+      );
+      setSettingsBrief(null);
+    } catch (err) {
+      setMetaError(err.message || 'Could not update this project.');
+    } finally {
+      setSavingMeta(false);
+    }
   }
 
-  const filtered = briefs.filter((b) => {
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    return (
-      (b.projectTitle || '').toLowerCase().includes(q) ||
-      (b.rawPrompt || '').toLowerCase().includes(q) ||
-      (b.domains || []).some((d) => d.toLowerCase().includes(q))
-    );
-  });
+  async function handleLoadIntoWorkspace(brief) {
+    if (!authToken || openingId) return;
+    setOpeningId(brief._id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/briefs/${brief._id}`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not open this project.');
+      navigate(`/workspace?brief=${encodeURIComponent(brief._id)}`, {
+        state: { loadedBrief: data.brief }
+      });
+    } catch (err) {
+      setError(err.message || 'Could not open this project.');
+    } finally {
+      setOpeningId(null);
+    }
+  }
+
+  const filtersActive = Boolean(search.trim()) || typeFilter !== 'all' || statusFilter !== 'all';
+
+  const filtered = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    let list = briefs.filter((brief) => {
+      if (typeFilter !== 'all' && brief.projectType !== typeFilter) return false;
+      if (statusFilter !== 'all' && brief.projectStatus !== statusFilter) return false;
+      if (!query) return true;
+      const haystack = [
+        brief.projectTitle,
+        brief.rawPrompt,
+        (brief.domains || []).join(' '),
+        (brief.tags || []).join(' '),
+        brief.projectTypeLabel,
+        brief.versionTag
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+
+    if (sort === 'name') {
+      list = [...list].sort((a, b) =>
+        String(a.projectTitle || '').localeCompare(String(b.projectTitle || ''), undefined, {
+          sensitivity: 'base'
+        })
+      );
+    } else if (sort === 'version') {
+      list = [...list].sort(
+        (a, b) => (b.currentVersion || 1) - (a.currentVersion || 1)
+      );
+    } else {
+      list = [...list].sort(
+        (a, b) =>
+          new Date(b.updatedAt || b.createdAt || 0).getTime() -
+          new Date(a.updatedAt || a.createdAt || 0).getTime()
+      );
+    }
+    return list;
+  }, [briefs, search, typeFilter, statusFilter, sort]);
+
+  const groups = useMemo(() => groupHistory(filtered), [filtered]);
+  const mostRecent = !filtersActive && briefs[0] ? briefs[0] : null;
 
   if (authLoading) {
     return (
@@ -80,8 +236,10 @@ export default function SavedBriefsPage() {
       <div className="br-page br-page-airy">
         <div className="br-card br-empty-auth-card">
           <span className="br-mono-tag">SIGN IN REQUIRED</span>
-          <h1><Bookmark size={22} /> Saved Briefs</h1>
-          <p className="br-muted-note">Sign in to view and reload your saved project briefs.</p>
+          <h1><History size={22} /> Your Projects</h1>
+          <p className="br-muted-note">
+            Sign in to browse every project you have worked on and continue where you left off.
+          </p>
           <div className="br-hero-ctas">
             <Link to="/signin" state={{ from: '/briefs' }} className="br-btn br-btn-primary">
               <LogIn size={15} /> Sign In
@@ -100,38 +258,113 @@ export default function SavedBriefsPage() {
       <section className="br-page-hero">
         <div className="br-card-header-row">
           <div>
-            <span className="br-mono-tag">LIBRARY</span>
-            <h1 className="br-page-title">Saved Briefs</h1>
-            <p className="br-page-lead">{currentUser.email}</p>
+            <span className="br-mono-tag">YOUR WORKSPACE</span>
+            <h1 className="br-page-title">Projects</h1>
+            <p className="br-page-lead">Every brief you analyze, save, or autosave — resume any of them.</p>
           </div>
           <div className="br-hero-ctas">
             <button type="button" className="br-btn br-btn-sm" onClick={fetchBriefs} disabled={loading}>
               <RefreshCw size={14} /> Refresh
             </button>
             <Link to="/workspace" className="br-btn br-btn-primary br-btn-sm">
-              New Analysis <ArrowRight size={14} />
+              New project <ArrowRight size={14} />
             </Link>
           </div>
         </div>
       </section>
 
       <section className="br-section" style={{ paddingTop: 0 }}>
-        <div className="br-saved-toolbar">
-          <input
-            type="search"
-            className="br-input"
-            placeholder="Filter briefs…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            aria-label="Filter saved briefs"
-          />
-          <span className="br-mono-tag">{filtered.length} SAVED</span>
+        <div className="br-filter-bar" role="search">
+          <div className="br-history-search">
+            <Search size={15} />
+            <input
+              type="search"
+              className="br-input"
+              placeholder="Search projects by name, type, or tag…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search projects"
+            />
+          </div>
+          <div className="br-filter-controls">
+            <select
+              className="br-input br-select"
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+              aria-label="Filter by project type"
+            >
+              <option value="all">All types</option>
+              {PROJECT_TYPES.map((value) => (
+                <option key={value} value={value}>
+                  {PROJECT_TYPE_LABELS[value]}
+                </option>
+              ))}
+            </select>
+            <select
+              className="br-input br-select"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by status"
+            >
+              <option value="all">All statuses</option>
+              {PROJECT_STATUSES.map((value) => (
+                <option key={value} value={value}>
+                  {PROJECT_STATUS_LABELS[value]}
+                </option>
+              ))}
+            </select>
+            <select
+              className="br-input br-select"
+              value={sort}
+              onChange={(e) => setSort(e.target.value)}
+              aria-label="Sort projects"
+            >
+              <option value="recent">Recently updated</option>
+              <option value="name">Name A–Z</option>
+              <option value="version">Latest version</option>
+            </select>
+            {filtersActive && (
+              <button
+                type="button"
+                className="br-btn br-btn-sm"
+                onClick={() => {
+                  setSearch('');
+                  setTypeFilter('all');
+                  setStatusFilter('all');
+                }}
+              >
+                <X size={13} /> Clear
+              </button>
+            )}
+          </div>
+          <span className="br-mono-tag br-filter-count">{filtered.length} SHOWN</span>
         </div>
+
+        {mostRecent && (
+          <div className="br-card br-history-resume-hero">
+            <div>
+              <span className="br-mono-tag">CONTINUE WHERE YOU LEFT OFF</span>
+              <h2>{mostRecent.projectTitle}</h2>
+              <p className="br-muted-note">
+                {mostRecent.versionTag || `v${mostRecent.currentVersion || 1}`}
+                {mostRecent.updatedAt ? ` · ${formatHistoryTime(mostRecent.updatedAt)}` : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="br-btn br-btn-primary"
+              onClick={() => handleLoadIntoWorkspace(mostRecent)}
+              disabled={openingId === mostRecent._id}
+            >
+              {openingId === mostRecent._id ? 'Opening…' : 'Resume'} <ArrowRight size={14} />
+            </button>
+          </div>
+        )}
 
         {justSaved && (
           <div className="br-banner br-banner-green" role="status" style={{ marginBottom: '1rem' }}>
             <CheckCircle2 size={16} />
-            <span>Brief saved to your account.</span>
+            <span>Project saved to your account.</span>
           </div>
         )}
 
@@ -141,70 +374,107 @@ export default function SavedBriefsPage() {
           </div>
         )}
 
-        {loading ? (
+        {loading && briefs.length === 0 ? (
           <div className="br-card" style={{ padding: 24 }}>
-            <p>Loading…</p>
+            <p>Loading your projects…</p>
           </div>
-        ) : filtered.length === 0 ? (
-          <div className="br-card" style={{ textAlign: 'center', padding: 36 }}>
-            <h3>No saved briefs yet</h3>
-            <p className="br-muted-note">Analyze a request in the Workspace and click Save Brief.</p>
+        ) : groups.length === 0 ? (
+          <div className="br-card br-history-empty" style={{ padding: 36 }}>
+            <Clock size={24} />
+            <h3>{filtersActive ? 'No matching projects' : 'No projects yet'}</h3>
+            <p className="br-muted-note">
+              {filtersActive
+                ? 'Try a different search or clear the filters.'
+                : 'Analyze a request to create your first project.'}
+            </p>
             <Link to="/workspace" className="br-btn br-btn-primary" style={{ marginTop: 14 }}>
               Open Workspace <ArrowRight size={15} />
             </Link>
           </div>
         ) : (
-          <div className="br-saved-grid">
-            {filtered.map((brief) => (
-              <article key={brief._id} className="br-card br-saved-card">
-                <div className="br-card-header-row">
-                  <span className="br-mono-tag">
-                    {(brief.domains || ['general']).join(' · ').toUpperCase()}
-                  </span>
-                  <span className="br-muted-note">
-                    {brief.createdAt ? new Date(brief.createdAt).toLocaleDateString() : ''}
-                  </span>
-                </div>
-                <h3>{brief.projectTitle}</h3>
-                <p className="br-saved-excerpt">
-                  {(brief.rawPrompt || '').slice(0, 120)}
-                  {(brief.rawPrompt || '').length > 120 ? '…' : ''}
-                </p>
+          <div className="br-history-page-groups">
+            {groups.map((group) => (
+              <section key={group.id} className="br-history-group">
+                <h2 className="br-history-group-label">{group.label}</h2>
+                <div className="br-project-grid">
+                  {group.items.map((brief) => (
+                    <article key={brief._id} className="br-card br-project-card">
+                      <div className="br-project-card-top">
+                        <span className="br-mono-tag">{brief.projectTypeLabel}</span>
+                        <span className={`br-badge ${statusTone(brief.projectStatus)}`}>
+                          {brief.projectStatusLabel}
+                        </span>
+                      </div>
+                      <h3>{brief.projectTitle}</h3>
+                      <div className="br-project-card-meta">
+                        <span className="br-badge br-badge-mono">
+                          {brief.versionTag || `v${brief.currentVersion || 1}`}
+                        </span>
+                        <span className="br-badge br-badge-confirmed">
+                          {brief.counts?.confirmed ?? 0} confirmed
+                        </span>
+                        <span className="br-badge br-badge-missing">
+                          {brief.openCount ?? (brief.counts?.missing ?? 0) + (brief.counts?.unclear ?? 0)} open
+                        </span>
+                        <span className="br-muted-note">{formatHistoryTime(brief.updatedAt)}</span>
+                      </div>
+                      {brief.tags?.length > 0 && (
+                        <div className="br-project-tags">
+                          {brief.tags.map((tag) => (
+                            <span key={tag} className="br-tag">
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
-                <div className="br-saved-counts">
-                  <span className="br-badge br-badge-confirmed">
-                    {brief.counts?.confirmed ?? 0} Confirmed
-                  </span>
-                  <span className="br-badge br-badge-unclear">
-                    {brief.counts?.unclear ?? 0} Unclear
-                  </span>
-                  <span className="br-badge br-badge-missing">
-                    {brief.counts?.missing ?? 0} Missing
-                  </span>
+                      <div className="br-saved-actions">
+                        <button
+                          type="button"
+                          className="br-btn br-btn-primary br-btn-sm"
+                          onClick={() => handleLoadIntoWorkspace(brief)}
+                          disabled={Boolean(openingId)}
+                        >
+                          {openingId === brief._id ? 'Opening…' : 'Open'} <ArrowRight size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="br-btn br-btn-sm br-icon-btn"
+                          onClick={() => {
+                            setMetaError(null);
+                            setSettingsBrief(brief);
+                          }}
+                          aria-label={`Manage ${brief.projectTitle}`}
+                          title="Project settings"
+                        >
+                          <Settings size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="br-btn br-btn-sm br-btn-danger br-icon-btn"
+                          onClick={() => handleDelete(brief)}
+                          aria-label={`Delete ${brief.projectTitle}`}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </article>
+                  ))}
                 </div>
-
-                <div className="br-saved-actions">
-                  <button
-                    type="button"
-                    className="br-btn br-btn-primary br-btn-sm"
-                    onClick={() => handleLoadIntoWorkspace(brief)}
-                  >
-                    Open <ArrowRight size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="br-btn br-btn-sm br-btn-danger"
-                    onClick={() => handleDelete(brief._id)}
-                    aria-label={`Delete ${brief.projectTitle}`}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              </article>
+              </section>
             ))}
           </div>
         )}
       </section>
+
+      <ProjectSettingsModal
+        isOpen={Boolean(settingsBrief)}
+        project={settingsBrief}
+        saving={savingMeta}
+        error={metaError}
+        onClose={() => setSettingsBrief(null)}
+        onSave={handleSaveMeta}
+      />
     </div>
   );
 }

@@ -3,29 +3,29 @@ import * as THREE from 'three';
 
 const NODE_INFO = {
   prism: {
-    tag: 'EGRV CORE',
-    title: '4-Layer Evidence Gate',
-    detail: 'L0 Span · L1 Polarity · L2 Entailment · L3 Grounding'
+    tag: 'EVIDENCE CHECK',
+    title: 'Every line is checked',
+    detail: 'Quote, wording, and meaning must all line up'
   },
   confirmed: {
     tag: 'CONFIRMED',
-    title: 'Verbatim Client Receipt',
-    detail: 'Exact UTF-16 span located & semantically entailed'
+    title: 'Backed by the client’s words',
+    detail: 'The exact quote was found and verified'
   },
   unclear: {
-    tag: 'UNCLEAR',
-    title: 'Demoted for Review',
-    detail: 'Vague qualifier, dropped condition, or conflict'
+    tag: 'NEEDS REVIEW',
+    title: 'Flagged for a closer look',
+    detail: 'Vague wording, a dropped condition, or a conflict'
   },
   missing: {
     tag: 'MISSING',
-    title: 'Not Stated by Client',
-    detail: 'Essential domain decision flagged by CAMRD'
+    title: 'Not stated by the client',
+    detail: 'An important decision still needs a question'
   },
   user_confirmed: {
-    tag: 'USER-CONFIRMED',
-    title: 'Assumption Ledger Entry',
-    detail: 'Human decision with mandatory reason & timestamp'
+    tag: 'TEAM DECISION',
+    title: 'Recorded in the ledger',
+    detail: 'Your choice, with a reason and a timestamp'
   }
 };
 
@@ -304,16 +304,16 @@ export default function HeroScene3D() {
   const info = NODE_INFO[hoveredKey] || NODE_INFO.prism;
 
   return (
-    <div className="br-hero-3d-shell" aria-label="Interactive 3D Evidence Verification Prism">
+    <div className="br-hero-3d-shell" aria-label="Interactive preview of how BriefReady checks evidence">
       <div className="br-hero-3d-topbar">
-        <span className="br-mono-tag">INTERACTIVE 3D · HOVER NODES TO INSPECT</span>
+        <span className="br-mono-tag">HOVER THE NODES TO EXPLORE</span>
         <span className="br-hero-3d-dot" aria-hidden="true" />
       </div>
 
       {webglError ? (
         <div className="br-hero-3d-fallback">
-          <div className="br-badge br-badge-confirmed">EGRV VERIFICATION ENGINE</div>
-          <p>4-Layer Evidence Gates: L0 Span · L1 Polarity · L2 Entailment · L3 Grounding</p>
+          <div className="br-badge br-badge-confirmed">EVIDENCE-GROUNDED</div>
+          <p>Every confirmed line is backed by a verbatim client quote.</p>
         </div>
       ) : (
         <div ref={mountRef} className="br-hero-3d-canvas" />

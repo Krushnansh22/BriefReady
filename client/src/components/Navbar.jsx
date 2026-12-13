@@ -1,14 +1,14 @@
 import React, { useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
-  Bookmark,
   LogIn,
   LogOut,
   Menu,
   X,
   ArrowRight,
   UserPlus,
-  Settings
+  Settings,
+  FolderKanban
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import ApiSettingsModal from './ApiSettingsModal.jsx';
@@ -62,13 +62,13 @@ export default function Navbar() {
             to="/workspace"
             className={({ isActive }) => `br-nav-link br-nav-workspace ${isActive ? 'active' : ''}`}
           >
-            Analyzer
+            Workspace
           </NavLink>
           <NavLink
             to="/briefs"
             className={({ isActive }) => `br-nav-link ${isActive ? 'active' : ''}`}
           >
-            <Bookmark size={14} /> Saved Briefs
+            <FolderKanban size={14} /> Projects
           </NavLink>
         </nav>
 
@@ -130,10 +130,10 @@ export default function Navbar() {
             Features & Guarantees
           </NavLink>
           <NavLink to="/workspace" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
-            Analyzer Workspace <ArrowRight size={14} />
+            Workspace <ArrowRight size={14} />
           </NavLink>
           <NavLink to="/briefs" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
-            Saved Briefs
+            Projects
           </NavLink>
           <div className="br-mobile-auth-row">
             {currentUser ? (

@@ -42,7 +42,7 @@ export default function Footer() {
         <div className="br-footer-col">
           <h3 className="br-footer-heading">Account</h3>
           <ul className="br-footer-links">
-            <li><Link to="/briefs">Saved Briefs</Link></li>
+            <li><Link to="/briefs">Projects</Link></li>
             <li><Link to="/signin">Sign In</Link></li>
             <li><Link to="/register">Register</Link></li>
           </ul>
@@ -57,7 +57,7 @@ export default function Footer() {
 
       <div className="br-footer-bottom">
         <span>BriefReady &mdash; a brief without evidence is just a guess.</span>
-        <span>EGRV · CAMRD · ICQP</span>
+        <span>Evidence-grounded · Human-led · Versioned</span>
       </div>
     </footer>
   );

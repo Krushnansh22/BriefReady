@@ -1,19 +1,49 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { checkRateLimit, guardAndFreezeInput } from './inputGuard.js';
 import { runAnalysisPipeline } from './pipeline.js';
+import { runFollowUpRecheck } from './recheckEngine.js';
 import { hasAnyProviderConfigured, testGeminiConnection } from './aiProvider.js';
 import {
   connectDatabase,
   getStorageMode,
   saveBriefRecord,
   listBriefRecordsByUser,
-  deleteBriefRecord
+  deleteBriefRecord,
+  getBriefRecord,
+  updateBriefRecord,
+  updateBriefMeta,
+  addBriefVersion,
+  updateBriefVersionMeta,
+  deleteBriefVersion,
+  restoreBriefVersion,
+  setBriefShare,
+  findBriefByShareToken
 } from './db.js';
 import { requireAuth, handleRegister, handleLogin, handleMe } from './auth.js';
+import {
+  validateAnalysisRecheck,
+  validateBriefUpdate,
+  validateBriefMetaUpdate,
+  validateVersionCreate,
+  validateVersionUpdate,
+  validateVersionRestore,
+  validateShareToggle,
+  validateVoiceTranscribe,
+  formatAjvErrors
+} from '../shared/schemas.js';
+import {
+  buildBriefSnapshot,
+  buildVersionRecord,
+  buildSharePayload,
+  recomputeBriefState
+} from '../shared/briefState.js';
+import { attachVersionDiffs } from '../shared/briefDiff.js';
+import { deriveProjectStatus, deriveProjectType } from '../shared/projectMeta.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -38,6 +68,135 @@ We definitely need a Home page, Menu page, and Contact page with a contact form.
 We do not need a blog or online payments right now.
 Our designer will send the logo by Friday, and we want to launch by 15 March if all copy is ready on time.`;
 
+function providerConfigFromHeaders(req) {
+  const key =
+    typeof req.headers['x-gemini-api-key'] === 'string' ? req.headers['x-gemini-api-key'].trim() : '';
+  const model =
+    typeof req.headers['x-gemini-model'] === 'string' ? req.headers['x-gemini-model'].trim() : '';
+  return key ? { geminiApiKey: key, geminiModel: model } : null;
+}
+
+const MAX_BRIEF_SNAPSHOT_BYTES = 1_500_000;
+
+function briefSnapshotTooLarge(body) {
+  try {
+    return Buffer.byteLength(JSON.stringify(body?.result || {}), 'utf8') > MAX_BRIEF_SNAPSHOT_BYTES;
+  } catch {
+    return true;
+  }
+}
+
+function persistablePayload(body, baseVersion = null) {
+  const result = body.result || null;
+  const userOverrides = body.userOverrides || {};
+  const assumptionLedger = Array.isArray(body.assumptionLedger) ? body.assumptionLedger : [];
+  const projectTitle = String(body.projectTitle || 'Untitled Project Brief').slice(0, 200);
+  const snapshot = result ? buildBriefSnapshot(result, { projectTitle }) : body.snapshot || null;
+  const state = result
+    ? recomputeBriefState({ result, userOverrides, assumptionLedger })
+    : null;
+  const autosave = body.autosave === true;
+  const baseVersions = Array.isArray(baseVersion?.versions) ? baseVersion.versions : [];
+  let versions;
+
+  if (Array.isArray(body.versions)) {
+    versions = body.versions;
+  } else if (baseVersion) {
+    const last = baseVersions[baseVersions.length - 1];
+    // An autosaved revision is a draft of the current state: refresh it in
+    // place on later autosaves and promote it when the user saves explicitly.
+    const replaceDraft = last?.auto === true;
+    versions = replaceDraft
+      ? [
+          ...baseVersions.slice(0, -1),
+          buildVersionRecord({
+            result,
+            userOverrides,
+            assumptionLedger,
+            projectTitle,
+            version: last.version,
+            note: body.note || (autosave ? 'Autosaved workspace' : 'Saved workspace'),
+            auto: autosave
+          })
+        ]
+      : [
+          ...baseVersions,
+          buildVersionRecord({
+            result,
+            userOverrides,
+            assumptionLedger,
+            projectTitle,
+            version: (baseVersion.currentVersion || baseVersions.length) + 1,
+            note: body.note || (autosave ? 'Autosaved workspace' : ''),
+            auto: autosave
+          })
+        ];
+  } else if (result) {
+    versions = [
+      buildVersionRecord({
+        result,
+        userOverrides,
+        assumptionLedger,
+        projectTitle,
+        version: 1,
+        note: body.note || (autosave ? 'Autosaved workspace' : 'Initial brief'),
+        auto: autosave
+      })
+    ];
+  } else {
+    versions = [];
+  }
+
+  const withDiffs = attachVersionDiffs(versions);
+  const currentVersion =
+    withDiffs.length > 0 ? withDiffs[withDiffs.length - 1].version : Number(body.currentVersion || 1);
+
+  return {
+    projectTitle,
+    projectType:
+      body.projectType ||
+      baseVersion?.projectType ||
+      deriveProjectType({
+        domains: result?.context?.domains || body.domains,
+        projectShape: result?.context?.projectShape,
+        rawPrompt: body.rawPrompt || result?.originalRequest
+      }),
+    projectStatus: deriveProjectStatus({
+      archived: body.archived ?? baseVersion?.archived,
+      shareEnabled: baseVersion?.shareEnabled,
+      explicitStatus: body.projectStatus || baseVersion?.projectStatus
+    }),
+    tags: body.tags ?? baseVersion?.tags ?? [],
+    archived: body.archived ?? baseVersion?.archived ?? false,
+    versionLabel: body.versionLabel ?? baseVersion?.versionLabel ?? '',
+    rawPrompt: String(body.rawPrompt || result?.originalRequest || '').slice(0, 25000),
+    domains: result?.context?.domains || body.domains || ['general'],
+    targetDeadline:
+      userOverrides.targetDeadline ||
+      state?.brief?.overview?.targetDeadline?.value ||
+      body.targetDeadline ||
+      'To be confirmed',
+    budget:
+      userOverrides.budget ||
+      state?.brief?.overview?.budget?.value ||
+      body.budget ||
+      'To be confirmed',
+    definitionOfDone: userOverrides.definitionOfDone || body.definitionOfDone || 'To be confirmed',
+    counts: state?.counts || body.counts || {},
+    confirmedSummary: state
+      ? state.confirmedItems.map((item) => item.description)
+      : body.confirmedSummary || [],
+    questions: state
+      ? state.questions.map((question) => question.question)
+      : body.questions || [],
+    assumptionLedger,
+    userOverrides,
+    snapshot,
+    currentVersion,
+    versions: withDiffs
+  };
+}
+
 export function createApp() {
   const app = express();
 
@@ -50,10 +209,12 @@ export function createApp() {
       'Content-Security-Policy',
       "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; script-src 'self'"
     );
+    res.setHeader('Permissions-Policy', 'microphone=(self)');
     next();
   });
 
-  app.use(express.json({ limit: '64kb' }));
+  // 8 MB accommodates a 5 MB audio clip plus base64 overhead for voice fallback.
+  app.use(express.json({ limit: '8mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -71,17 +232,158 @@ export function createApp() {
 
   // Case-specific Brief persistence routes (MongoDB, user-scoped)
   app.get('/api/briefs', requireAuth, asyncHandler(async (req, res) => {
-    const briefs = await listBriefRecordsByUser(req.user.id);
+    const briefs = await listBriefRecordsByUser(req.user.id, {
+      q: req.query?.q,
+      type: req.query?.type,
+      status: req.query?.status,
+      shared: req.query?.shared,
+      sort: req.query?.sort,
+      limit: req.query?.limit
+    });
     return res.json({ briefs });
   }));
 
   app.post('/api/briefs', requireAuth, asyncHandler(async (req, res) => {
-    const { rawPrompt, projectTitle } = req.body || {};
+    const body = req.body || {};
+    const { rawPrompt, projectTitle } = body;
     if (!rawPrompt || !projectTitle) {
       return res.status(400).json({ error: 'projectTitle and rawPrompt are required.' });
     }
-    const saved = await saveBriefRecord(req.user.id, req.body);
+    if (briefSnapshotTooLarge(body)) {
+      return res.status(413).json({ error: 'Brief snapshot is too large to save.' });
+    }
+    const saved = await saveBriefRecord(req.user.id, persistablePayload(body));
     return res.status(201).json({ brief: saved });
+  }));
+
+  app.get('/api/briefs/:id', requireAuth, asyncHandler(async (req, res) => {
+    const brief = await getBriefRecord(req.user.id, req.params.id);
+    if (!brief) {
+      return res.status(404).json({ error: 'Saved brief not found.' });
+    }
+    return res.json({ brief });
+  }));
+
+  app.put('/api/briefs/:id', requireAuth, asyncHandler(async (req, res) => {
+    if (!validateBriefUpdate(req.body)) {
+      return res.status(400).json({ error: `Invalid update: ${formatAjvErrors(validateBriefUpdate.errors)}` });
+    }
+    if (briefSnapshotTooLarge(req.body)) {
+      return res.status(413).json({ error: 'Brief snapshot is too large to save.' });
+    }
+    const existing = await getBriefRecord(req.user.id, req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Saved brief not found.' });
+    }
+    const updated = await updateBriefRecord(
+      req.user.id,
+      req.params.id,
+      persistablePayload(req.body, existing)
+    );
+    if (!updated) {
+      return res.status(404).json({ error: 'Saved brief not found.' });
+    }
+    return res.json({ brief: updated });
+  }));
+
+  app.patch('/api/briefs/:id/meta', requireAuth, asyncHandler(async (req, res) => {
+    if (!validateBriefMetaUpdate(req.body)) {
+      return res.status(400).json({
+        error: `Invalid project metadata: ${formatAjvErrors(validateBriefMetaUpdate.errors)}`
+      });
+    }
+    const updated = await updateBriefMeta(req.user.id, req.params.id, req.body);
+    if (!updated) {
+      return res.status(404).json({ error: 'Saved brief not found.' });
+    }
+    return res.json({ brief: updated });
+  }));
+
+  app.post('/api/briefs/:id/versions', requireAuth, asyncHandler(async (req, res) => {
+    if (!validateVersionCreate(req.body || {})) {
+      return res.status(400).json({
+        error: `Invalid version: ${formatAjvErrors(validateVersionCreate.errors)}`
+      });
+    }
+    const updated = await addBriefVersion(req.user.id, req.params.id, req.body || {});
+    if (!updated) {
+      return res.status(404).json({ error: 'Saved brief not found.' });
+    }
+    return res.status(201).json({ brief: updated });
+  }));
+
+  app.patch('/api/briefs/:id/versions/:version', requireAuth, asyncHandler(async (req, res) => {
+    if (!validateVersionUpdate(req.body)) {
+      return res.status(400).json({
+        error: `Invalid version update: ${formatAjvErrors(validateVersionUpdate.errors)}`
+      });
+    }
+    const version = Number(req.params.version);
+    if (!Number.isInteger(version) || version < 1) {
+      return res.status(400).json({ error: 'Version must be a positive integer.' });
+    }
+    const updated = await updateBriefVersionMeta(req.user.id, req.params.id, version, req.body);
+    if (!updated) {
+      return res.status(404).json({ error: 'Revision not found.' });
+    }
+    return res.json({ brief: updated });
+  }));
+
+  app.delete('/api/briefs/:id/versions/:version', requireAuth, asyncHandler(async (req, res) => {
+    const version = Number(req.params.version);
+    if (!Number.isInteger(version) || version < 1) {
+      return res.status(400).json({ error: 'Version must be a positive integer.' });
+    }
+    const updated = await deleteBriefVersion(req.user.id, req.params.id, version);
+    if (!updated) {
+      return res.status(404).json({ error: 'Revision not found.' });
+    }
+    if (updated.error) {
+      return res.status(400).json({ error: updated.error });
+    }
+    return res.json({ brief: updated });
+  }));
+
+  app.post(
+    '/api/briefs/:id/versions/:version/restore',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      if (!validateVersionRestore(req.body || {})) {
+        return res.status(400).json({
+          error: `Invalid restore request: ${formatAjvErrors(validateVersionRestore.errors)}`
+        });
+      }
+      const version = Number(req.params.version);
+      if (!Number.isInteger(version) || version < 1) {
+        return res.status(400).json({ error: 'Version must be a positive integer.' });
+      }
+      const updated = await restoreBriefVersion(
+        req.user.id,
+        req.params.id,
+        version,
+        req.body || {}
+      );
+      if (!updated) {
+        return res.status(404).json({ error: 'Revision not found or cannot be restored.' });
+      }
+      return res.json({ brief: updated });
+    })
+  );
+
+  app.post('/api/briefs/:id/share', requireAuth, asyncHandler(async (req, res) => {
+    if (!validateShareToggle(req.body)) {
+      return res.status(400).json({ error: `Invalid share toggle: ${formatAjvErrors(validateShareToggle.errors)}` });
+    }
+    const { enabled } = req.body;
+    const updated = await setBriefShare(req.user.id, req.params.id, { enabled });
+    if (!updated) {
+      return res.status(404).json({ error: 'Saved brief not found.' });
+    }
+    return res.json({
+      shareEnabled: updated.shareEnabled,
+      shareToken: updated.shareToken || null,
+      shareUpdatedAt: updated.shareUpdatedAt || null
+    });
   }));
 
   app.delete('/api/briefs/:id', requireAuth, asyncHandler(async (req, res) => {
@@ -90,6 +392,28 @@ export function createApp() {
       return res.status(404).json({ error: 'Saved brief not found.' });
     }
     return res.json({ ok: true });
+  }));
+
+  // Public, sanitized client-facing share view (no owner identifiers or keys).
+  app.get('/api/share/:token', asyncHandler(async (req, res) => {
+    const rate = checkRateLimit(`share:${req.ip || 'local'}`);
+    if (!rate.allowed) {
+      return res.status(429).json({ error: 'Too many share requests. Please try again shortly.' });
+    }
+    const brief = await findBriefByShareToken(req.params.token);
+    if (!brief || !brief.shareEnabled || !brief.snapshot) {
+      return res.status(404).json({ error: 'This share link is invalid or has been revoked.' });
+    }
+    const share = buildSharePayload({
+      result: brief.snapshot,
+      userOverrides: brief.userOverrides || {},
+      assumptionLedger: brief.assumptionLedger || [],
+      projectTitle: brief.projectTitle,
+      versions: brief.versions || [],
+      currentVersion: brief.currentVersion || 1,
+      shareUpdatedAt: brief.shareUpdatedAt || null
+    });
+    return res.json({ share });
   }));
 
   // Settings: test user-supplied Gemini API key before saving
@@ -139,6 +463,75 @@ export function createApp() {
       return res.status(500).json({
         error: 'Analysis could not be completed. Your input was preserved — please retry.'
       });
+    }
+  }));
+
+  app.post('/api/analyze/recheck', requireAuth, asyncHandler(async (req, res) => {
+    const rate = checkRateLimit(`recheck:${req.ip || 'local'}`);
+    if (!rate.allowed) {
+      return res.status(429).json({
+        error: `Rate limit exceeded. Please wait ${rate.retryAfterSec}s before trying again.`
+      });
+    }
+    if (!validateAnalysisRecheck(req.body)) {
+      return res.status(400).json({ error: `Invalid re-check input: ${formatAjvErrors(validateAnalysisRecheck.errors)}` });
+    }
+    const { replyText, result, forceDegraded } = req.body;
+    if (!result || !Array.isArray(result.items)) {
+      return res.status(400).json({ error: 'A base analysis result with items is required.' });
+    }
+    try {
+      const updated = await runFollowUpRecheck({
+        result,
+        replyText,
+        forceDegraded: Boolean(forceDegraded),
+        providerConfig: providerConfigFromHeaders(req)
+      });
+      return res.json({ result: updated });
+    } catch {
+      return res.status(500).json({
+        error: 'The follow-up re-check could not be completed. The previous brief is unchanged.'
+      });
+    }
+  }));
+
+  // Optional server-side speech-to-text fallback for browsers without Web Speech.
+  app.post('/api/voice/transcribe', requireAuth, asyncHandler(async (req, res) => {
+    const rate = checkRateLimit(`voice:${req.ip || 'local'}`);
+    if (!rate.allowed) {
+      return res.status(429).json({ error: 'Too many voice requests. Please try again shortly.' });
+    }
+    if (!validateVoiceTranscribe(req.body)) {
+      return res.status(400).json({ error: 'Invalid audio payload.' });
+    }
+    const apiKey = (process.env.OPENAI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'Server transcription is not configured. Please type the answer or use a supported browser.'
+      });
+    }
+    try {
+      const buffer = Buffer.from(req.body.audio, 'base64');
+      if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+        return res.status(413).json({ error: 'Audio clip must be between 1 byte and 5 MB.' });
+      }
+      const form = new FormData();
+      form.append('file', new Blob([buffer], { type: req.body.mimeType }), 'clip.webm');
+      form.append('model', 'whisper-1');
+      if (req.body.language) form.append('language', req.body.language);
+      const upstream = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: form,
+        signal: AbortSignal.timeout(45000)
+      });
+      if (!upstream.ok) {
+        return res.status(502).json({ error: 'Transcription service could not process this recording.' });
+      }
+      const data = await upstream.json();
+      return res.json({ text: typeof data.text === 'string' ? data.text.slice(0, 4000) : '' });
+    } catch {
+      return res.status(502).json({ error: 'Transcription service could not be reached.' });
     }
   }));
 

@@ -1,0 +1,171 @@
+import React, { useState } from 'react';
+import {
+  Edit3,
+  MessageSquareMore,
+  Share2,
+  Save,
+  MoreHorizontal,
+  RefreshCw,
+  History,
+  FileDown,
+  Settings,
+  Plus,
+  CheckCircle2,
+  CircleDashed,
+  UserCheck,
+  Clock
+} from 'lucide-react';
+
+function statusTone(status = 'draft') {
+  if (status === 'shared') return 'br-badge-user';
+  if (status === 'archived') return 'br-badge-missing';
+  if (status === 'in_review') return 'br-badge-unclear';
+  return 'br-badge-mono';
+}
+
+function formatUpdated(value) {
+  if (!value) return 'Not saved yet';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Recently updated';
+  return `Updated ${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+}
+
+/**
+ * One stable project header for every workspace, no matter how many fields the
+ * brief contains. Primary actions stay visible; secondary actions live in a
+ * single overflow menu to keep the screen calm and consistent.
+ */
+export default function ProjectHeader({
+  projectTitle = 'Untitled Project Brief',
+  projectTypeLabel = 'General Project',
+  versionTag = 'v1',
+  projectStatusLabel = 'Draft',
+  projectStatus = 'draft',
+  updatedAt = null,
+  counts = {},
+  savingBrief = false,
+  saveLabel = 'Save version',
+  questionCount = 0,
+  onOpenQuestions,
+  onShare,
+  onSave,
+  onOpenVersions,
+  onOpenHistory,
+  onFollowUp,
+  onExport,
+  onOpenSettings,
+  onNewRequest
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  function run(action) {
+    setMenuOpen(false);
+    action?.();
+  }
+
+  return (
+    <header className="br-project-header">
+      <div className="br-project-head-main">
+        <div className="br-project-crumb">
+          <span className="br-mono-tag">{projectTypeLabel}</span>
+          <span className={`br-badge ${statusTone(projectStatus)}`}>{projectStatusLabel}</span>
+          <span className="br-badge br-badge-mono">{versionTag}</span>
+        </div>
+        <div className="br-project-title-row">
+          <h1 className="br-project-title">{projectTitle}</h1>
+          <button
+            type="button"
+            className="br-btn br-btn-sm br-icon-btn"
+            onClick={onOpenSettings}
+            aria-label="Rename or edit project details"
+            title="Edit project details"
+          >
+            <Edit3 size={13} />
+          </button>
+        </div>
+        <div className="br-project-meta">
+          <span>
+            <Clock size={13} /> {formatUpdated(updatedAt)}
+          </span>
+          <span>
+            <CheckCircle2 size={13} /> {counts.confirmed ?? 0} confirmed
+          </span>
+          <span>
+            <CircleDashed size={13} /> {(counts.missing ?? 0) + (counts.unclear ?? 0)} open
+          </span>
+          <span>
+            <UserCheck size={13} /> {counts.userConfirmed ?? 0} decided
+          </span>
+        </div>
+      </div>
+
+      <div className="br-project-head-actions">
+        {questionCount > 0 && (
+          <button type="button" className="br-btn br-btn-sm" onClick={onOpenQuestions}>
+            <MessageSquareMore size={14} /> Questions ({questionCount})
+          </button>
+        )}
+        <button type="button" className="br-btn br-btn-sm" onClick={onShare}>
+          <Share2 size={14} /> Share
+        </button>
+        <button
+          type="button"
+          className="br-btn br-btn-sm br-btn-primary"
+          onClick={onSave}
+          disabled={savingBrief}
+        >
+          <Save size={14} /> {savingBrief ? 'Saving…' : saveLabel}
+        </button>
+        <div className="br-action-menu-wrap">
+          <button
+            type="button"
+            className="br-btn br-btn-sm br-icon-btn"
+            onClick={() => setMenuOpen((open) => !open)}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-label="More project actions"
+            title="More actions"
+          >
+            <MoreHorizontal size={16} />
+          </button>
+          {menuOpen && (
+            <>
+              <button
+                type="button"
+                className="br-menu-scrim"
+                aria-label="Close project actions"
+                onClick={() => setMenuOpen(false)}
+              />
+              <div className="br-action-menu" role="menu">
+                <button type="button" role="menuitem" onClick={() => run(onFollowUp)}>
+                  <RefreshCw size={14} /> Follow-up re-check
+                </button>
+                <button type="button" role="menuitem" onClick={() => run(onOpenVersions)}>
+                  <History size={14} /> Version history
+                </button>
+                <button type="button" role="menuitem" onClick={() => run(onOpenHistory)}>
+                  <History size={14} /> All projects
+                </button>
+                <button type="button" role="menuitem" onClick={() => run(() => onExport?.('pdf'))}>
+                  <FileDown size={14} /> Export PDF
+                </button>
+                <button type="button" role="menuitem" onClick={() => run(() => onExport?.('docx'))}>
+                  <FileDown size={14} /> Export DOCX
+                </button>
+                <button type="button" role="menuitem" onClick={() => run(() => onExport?.('md'))}>
+                  <FileDown size={14} /> Export Markdown
+                </button>
+                <button type="button" role="menuitem" onClick={() => run(onOpenSettings)}>
+                  <Settings size={14} /> Project settings
+                </button>
+                <button type="button" role="menuitem" onClick={() => run(onNewRequest)}>
+                  <Plus size={14} /> New request
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}

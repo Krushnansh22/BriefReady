@@ -50,6 +50,7 @@ BriefReady is a **single Node.js service**. Express exposes a small JSON API and
 | `server.js` | Vercel entry point: connects the database and default-exports the Express app. | default Express app |
 | `server/inputGuard.js` | Validates the request body, enforces limits, applies the in-memory rate limiter, freezes the original text, creates a hash and analysis ID. | `guardAndFreezeInput`, `checkRateLimit`, `resetRateLimits` |
 | `server/pipeline.js` | Orchestrates extraction, verification, classification, gap detection, prioritisation, and compilation. | `runAnalysisPipeline` |
+| `server/recheckEngine.js` | Verifies only a new client follow-up reply and merges verified items into an existing analysis. | `runFollowUpRecheck` |
 | `server/aiProvider.js` | Provider registry, Gemini/OpenAI adapters, schema repair loop, retries, model fallback, degraded detection, Gemini key test. | `hasAnyProviderConfigured`, `runCall1Extraction`, `runCall2AdversarialVerdict`, `runCall3GapContextualisation`, `testGeminiConnection` |
 | `server/rulesFallbackExtractor.js` | Sentence-based extractor used when no provider is available or all calls fail. | `extractCandidatesRulesOnly`, `detectProjectContextRules` |
 | `server/verification/egrv.js` | L0 span resolution, L1 polarity/condition checks, L3 grounding, ambiguity detection, and the final rule table. | `resolveSpanL0`, `checkPolarityL1`, `checkGroundingL3`, `detectAmbiguity`, `classifyCandidate` |
@@ -58,18 +59,26 @@ BriefReady is a **single Node.js service**. Express exposes a small JSON API and
 | `server/icqp.js` | Scores, suppresses, deduplicates, orders, and caps client questions. | `prioritiseQuestions` |
 | `server/briefCompiler.js` | Builds the structured brief, deliverables checklist, and Markdown export. | `compileBrief`, `renderBriefMarkdown` |
 | `server/auth.js` | Registration/login validation, bcrypt hashing, JWT signing, and the `requireAuth` middleware. | `requireAuth`, `handleRegister`, `handleLogin`, `handleMe` |
-| `server/db.js` | MongoDB connection and user/brief CRUD with an in-memory fallback for development and tests. | `connectDatabase`, `getStorageMode`, `saveBriefRecord`, `listBriefRecordsByUser`, `deleteBriefRecord` |
-| `server/models.js` | Mongoose schemas for users and saved brief snapshots. | `UserModel`, `BriefRecordModel` |
-| `shared/schemas.js` | Ajv schemas for API input and all three AI calls. | `AnalysisInputSchema`, `Call1ExtractionSchema`, `Call2VerdictSchema`, `Call3GapContextSchema`, validators |
+| `server/db.js` | MongoDB connection and user/project CRUD with filtered library queries, metadata updates, named revisions, share tokens, and an in-memory fallback for development and tests. | `connectDatabase`, `getStorageMode`, `listBriefRecords`, `updateBriefMeta`, `addBriefVersion`, `restoreBriefVersion`, `setBriefShare`, `findBriefByShareToken` |
+| `server/models.js` | Mongoose schemas for users and saved project records. | `UserModel`, `BriefRecordModel` |
+| `shared/schemas.js` | Ajv schemas for API input and all three AI calls, plus re-check, brief update, project metadata, version actions, share toggle, and voice payloads. | `AnalysisInputSchema`, `Call1ExtractionSchema`, `Call2VerdictSchema`, `Call3GapContextSchema`, `BriefMetaUpdateSchema`, `VersionCreateSchema`, validators |
+| `shared/briefState.js` | Live four-state recomputation, saved snapshots, labelled/pinned version records, and sanitized share payloads. | `recomputeBriefState`, `buildBriefSnapshot`, `buildVersionRecord`, `buildSharePayload` |
+| `shared/projectMeta.js` | Canonical project types, statuses, labels, tag normalization, version tags, and summary derivation. | `PROJECT_TYPES`, `PROJECT_STATUSES`, `deriveProjectType`, `formatVersionTag`, `deriveProjectSummary` |
+| `shared/briefDiff.js` | Deterministic structured and word-level diffing between saved revisions. | `diffBriefVersions`, `attachVersionDiffs` |
+| `shared/voiceIntentParser.js` | Offline voice command classification and spoken status summaries. | `parseVoiceIntent`, `buildSpokenStatus`, `VOICE_INTENTS` |
 | `shared/domainTemplates.js` | Versioned domain checklists, ICQP weights, factor labels. | `DOMAIN_TEMPLATES`, `TAXONOMY_VERSION`, `ICQP_FACTOR_WEIGHTS`, `ICQP_FACTOR_LABELS` |
 | `shared/reasonCodes.js` | Statuses, categories, priorities, domains, shapes, delivery models, reason codes. | `REQUIREMENT_STATUS`, `REASON_CODES`, … |
 | `shared/lexicons.js` | Negation, condition, optionality, quantifier, vague-term, synonym, and actor lexicons. | `NEGATION_CUES`, `VAGUE_QUALIFIERS`, `GROUNDING_SYNONYMS`, … |
 | `client/src/App.jsx` | Router shell, public pages, and protected workspace/briefs routes. | default app component |
 | `client/src/context/AuthContext.jsx` | JWT session state, sign-in/register, and token persistence. | `AuthProvider`, `useAuth` |
-| `client/src/pages/WorkspacePage.jsx` | Input view, workspace tabs, status filters, evidence highlighting, inline editing, ledger, copy, reset, loading stages. | default page component |
-| `client/src/pages/` | Home, Features, How It Works, Saved Briefs, Sign In, and Register pages. | page components |
-| `client/src/components/` | Navbar, Footer, API settings and question wizard modals, and the 3D hero scene. | UI components |
+| `client/src/pages/WorkspacePage.jsx` | Input view, live workspace tabs, status filters, evidence highlighting, inline editing, voice bar, versions, sharing, exports, ledger, copy, reset, loading stages. | default page component |
+| `client/src/pages/` | Home, Features, How It Works, Projects, Shared Status, Sign In, and Register pages. | page components |
+| `client/src/components/` | Navbar, Footer, project header/settings, history drawer, question wizard, voice walkthrough bar, inline voice controls, share/version/follow-up modals, shared brief view, and the 3D hero scene. | UI components |
+| `client/src/hooks/useVoiceBrief.js` | Speech recognition with a single-delivery silence/no-speech session, read-aloud, and MediaRecorder transcription fallback. | `useVoiceBrief` |
+| `client/src/utils/voiceSession.js` | Framework-free 5–10 s no-speech and post-speech silence timers with manual-stop guarding. | `createVoiceSession` |
 | `client/src/utils/briefHelpers.js` | Client-ready brief Markdown, title derivation, questions copy text. | `buildClientBriefMarkdown`, `buildQuestionsCopyText`, `deriveProjectTitle` |
+| `client/src/utils/budget.js` | Indian-rupee budget presets and custom-amount parsing/formatting. | `INR_BUDGET_RANGES`, `CUSTOM_BUDGET_OPTION`, `formatINR`, `parseINRAmount` |
+| `client/src/utils/exportBrief.js` | Browser-only PDF, DOCX, and Markdown export pipeline. | `buildExportDocumentData`, `exportBriefAsPdf`, `exportBriefAsDocx`, `exportBriefAsMarkdown` |
 
 ---
 
@@ -383,8 +392,10 @@ This is deliberately narrow: it catches quantitative contradictions, not arbitra
 
 - **Auth (`server/auth.js`).** Passwords are hashed with `bcryptjs` (10 rounds). Login/registration return a 7-day HS256 JWT; `requireAuth` reads `Authorization: Bearer <token>` and sets `req.user`. `JWT_SECRET` is mandatory in production, random per process in development, and fixed for tests.
 - **Storage (`server/db.js`).** With a reachable `MONGODB_URI`, Mongoose is used; without one outside production, an in-memory store keeps the app runnable. Production startup fails if MongoDB is not configured. `getStorageMode()` reports `mongodb` or `memory_fallback` to `/api/health`.
-- **Models (`server/models.js`).** `UserModel` stores name, unique lowercase email, password hash, and role. `BriefRecordModel` stores a user-scoped snapshot: project title, raw prompt, domains, deadline, budget, definition of done, counts, confirmed summary, questions, and ledger.
-- **Scoping.** Every `/api/briefs` operation filters by `req.user.id`; lists cap at 30. Analyses are never persisted unless the user explicitly saves one.
+- **Models (`server/models.js`).** `UserModel` stores name, unique lowercase email, password hash, and role. `BriefRecordModel` stores a user-scoped project: title, raw prompt, project type/status/tags/archive flag, version label, the full analysis snapshot, user overrides, ledger, version records, counts, and share state (token + enabled + updated time).
+- **Versioning (`shared/briefState.js`, `shared/briefDiff.js`).** Every save appends a version record with a dated snapshot of the analysis, overrides, ledger, counts, and a deterministic structured diff (resolved, updated, added, still-open) against the previous revision. Revisions carry an optional `label` and `pinned` flag; the current revision can be saved, renamed, pinned, or restored as a new revision but never deleted, and unpinned unnamed history is trimmed past 40 revisions. `currentVersion` tracks the newest record; a sparse unique index on `shareToken` keeps public links unambiguous.
+- **Sharing.** `POST /api/briefs/:id/share` toggles a random share token and syncs `projectStatus` to `shared` or back to `draft`. `buildSharePayload` constructs the public projection, stripping owner identity, tokens, and API keys. `GET /api/share/:token` is public and rate-limited; revocation clears the token so the link returns `404`.
+- **Scoping.** Every `/api/briefs` operation filters by `req.user.id`; library queries accept `q`, `type`, `status`, `shared`, `sort`, and `limit`, cap at 50 lightweight summaries with type/status/tag/version metadata, and return full snapshots only on open. Signed-in workspaces are autosaved to the owner's history by default; signed-out analyses are never persisted.
 
 ---
 
@@ -420,26 +431,50 @@ Deliverables are split into `confirmed` (checked) and `provisional` (unchecked, 
 | `loading`, `loadingStageIdx` | Named-stage loading labels. |
 | `errorMsg` | Preserved-input error banner. |
 | `result` | Full `AnalysisResult`. |
-| `activeTab` | `requirements` · `brief` · `questions` · `ledger`. |
+| `activeTab` | `requirements` · `brief` · `questions` · `ledger` · `client`. |
 | `statusFilter` | Click-to-filter the four-state summary strip. |
 | `mobilePane` | `request` · `gaps` · `brief` segmented mobile view. |
 | `highlightedSpan` | `{ start, end, id }` for quote highlighting and scroll-into-view. |
-| `assumptionLedger` | User decisions with reason, resolved ID, timestamp. |
+| `assumptionLedger` | User decisions with reason, resolved ID, source, timestamp. |
 | `userOverrides` | Edited overview fields (deadline, budget, definition of done). |
+| `activeBriefId`, `currentVersion`, `versions` | Saved project identity and revision history. |
+| `projectTitle`, `projectMeta`, `projectMetaBusy` | Project name, type, status, tags, version tag, archive flag, and settings save state. |
+| `shareState` | `{ shareEnabled, shareToken, shareUpdatedAt }` for the share modal. |
+| `historyItems`, `historyStatus`, `autoHistory`, `resumeHint` | Chat-style workspace history: owner-scoped summaries, autosave state, and the last opened brief for "continue where you left off". |
 | `editingTarget`, `editValue`, `editReason` | Inline edit dialog. |
 | `copiedKey`, `clipboardFallback` | Clipboard feedback or selectable fallback textarea. |
 | `liveAnnouncement` | `aria-live` status message. |
+
+Derived state: `recomputeBriefState` (in `shared/briefState.js`) produces the live four-state partition, suppressed/answered question list, checklist, and counts on every render from `result`, `userOverrides`, and `assumptionLedger`. It never promotes an item to `confirmed`; only `classifyCandidate()` can do that.
 
 ### 11.2 Workspace layout
 
 - **Desktop:** two panes. Left is the immutable original request; right is the review workspace.
 - **Mobile:** segmented control between request, gaps, and brief.
-- The right pane starts with a clickable four-state summary strip, then four tabs:
+- The right pane starts with a clickable four-state summary strip, the voice walkthrough bar, then five tabs:
   1. Requirements & Gaps
   2. Draft Brief & Checklist
   3. Questions
   4. Assumption Ledger
+  5. Client View (exact public share layout preview)
 - Every card can jump to its evidence with "Show in request"; the matching span is wrapped in `<mark>` and scrolled into view.
+
+### 11.2a Voice guidance
+
+`client/src/hooks/useVoiceBrief.js` wraps browser speech recognition, cross-browser read-aloud (`easy-speech`), and a `MediaRecorder` → `/api/voice/transcribe` fallback. `client/src/utils/voiceSession.js` owns a 7-second default window (configurable 5–10 s): with no speech it stops once and says “I did not catch the update.”, and after speech it stops on the same silence window, aggregates the final segments, and delivers the transcript exactly once. `shared/voiceIntentParser.js` deterministically classifies utterances (`ASK_OPEN`, `UPDATE_FIELD`, `ANSWER_QUESTION`, `NEXT_QUESTION`, `SKIP_QUESTION`, `STOP_SPEAKING`) without a provider. `VoiceWalkthroughBar`, `QuestionWizardModal`, and `InlineEditVoice` route spoken updates through the same ledger path as typed edits, identify the target field, prefill the matching control, always store `user_confirmed`, and never grant client authority.
+
+### 11.2b Version history, sharing, and exports
+
+- **Versions.** `VersionHistoryDrawer` creates, renames, annotates, pins, restores, and guarded-deletes revisions, with counts and deterministic diffs for each.
+- **Sharing.** `ShareModal` creates/revokes the link, copies it, and renders an offline QR code (`qrcode.react`). The public `SharedStatusPage` at `/share/:token` renders `SharedBriefView`, which is also used for the in-workspace Client View preview.
+- **Follow-up.** `FollowUpRecheckModal` posts a pasted client reply to `/api/analyze/recheck`, which verifies only the new text.
+- **Exports.** `client/src/utils/exportBrief.js` builds PDF (`jspdf` + `jspdf-autotable`), DOCX (`docx`), and Markdown entirely in the browser.
+
+### 11.2c Workspace history
+
+The workspace behaves like a project switcher. A signed-in analysis is autosaved after a 1.4 s debounce as one live draft revision (`autosave: true`), so rapid edits refresh the same history row instead of creating rows. Every project carries a name, type, status, tags, and a readable version tag; `ProjectHeader` keeps that metadata and the primary actions in one stable bar regardless of how many fields the brief contains, and `ProjectSettingsModal` edits the same schema from the workspace or the library.
+
+`HistoryDrawer` lists owner-scoped summaries grouped by recency with search and type/status filters above the rows. The `/briefs` Projects page puts search above the resume card, adds type, status, and sort filters, and renders compact project cards. A resume hint is cached in `localStorage`; `sessionStorage` still restores an in-progress tab instantly. Opening any row fetches the full brief and restores its snapshot, overrides, ledger, versions, and share state. `/workspace?brief=<id>` is the canonical project URL, so refreshes, bookmarks, and back/forward navigation reopen that exact workspace screen; clearing the query (`New Request`) starts a fresh analysis.
 
 ### 11.3 Human edits
 
@@ -506,6 +541,10 @@ The app uses `navigator.clipboard.writeText` when available. On permission denia
 | `tests/auth_ui.test.js` | Protected client routes redirect unauthenticated visitors to sign-in. |
 | `tests/egrv.test.js` | Span resolution tiers, negation/condition/optionality handling, grounding, and the demote-only invariant. |
 | `tests/camrd_icqp.test.js` | Exclusion handling, delegation, ranking, cap, dependency order, brief placeholders. |
+| `tests/voice_version_share.test.js` | Voice-intent classification, deterministic revision diffs, versioned save/restore, owner scoping, sanitized public shares, revocation, and incremental re-checks. |
+| `tests/projects_versions.test.js` | Project type mapping, version-tag formatting, tag normalization, owner-scoped text/type/status filters, metadata updates, named/pinned/restored revisions, guarded deletes, and voice silence/no-speech timers. |
+| `tests/history.test.js` | Autosaved draft revisions, grouped library summaries, resume state, and lightweight owner-scoped history payloads. |
+| `tests/budget.test.js` | INR budget presets, custom amount parsing, and formatting. |
 
 Tests are deterministic and offline: no provider credentials or reachable database are needed. The API tests force degraded mode through the request body, and the in-memory store is used under `NODE_ENV=test`.
 

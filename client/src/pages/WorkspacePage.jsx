@@ -20,7 +20,13 @@ import {
   FileText,
   ListChecks,
   MessageSquareMore,
-  Save
+  Save,
+  Share2,
+  History,
+  Download,
+  RefreshCw,
+  FileDown,
+  ArrowRight
 } from 'lucide-react';
 import {
   buildClientBriefMarkdown,
@@ -29,8 +35,25 @@ import {
 } from '../utils/briefHelpers.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import QuestionWizardModal from '../components/QuestionWizardModal.jsx';
+import InlineEditVoice from '../components/InlineEditVoice.jsx';
+import VoiceWalkthroughBar from '../components/VoiceWalkthroughBar.jsx';
+import ShareModal from '../components/ShareModal.jsx';
+import VersionHistoryDrawer from '../components/VersionHistoryDrawer.jsx';
+import FollowUpRecheckModal from '../components/FollowUpRecheckModal.jsx';
+import SharedBriefView from '../components/SharedBriefView.jsx';
+import HistoryDrawer from '../components/HistoryDrawer.jsx';
+import ProjectHeader from '../components/ProjectHeader.jsx';
+import ProjectSettingsModal from '../components/ProjectSettingsModal.jsx';
+import { recomputeBriefState, buildSharePayload } from '../../../shared/briefState.js';
+import { deriveProjectSummary } from '../../../shared/projectMeta.js';
+import { exportBriefAsPdf, exportBriefAsDocx, exportBriefAsMarkdown } from '../utils/exportBrief.js';
+import { formatHistoryTime } from '../utils/historyGroups.js';
+import { INR_BUDGET_RANGES, CUSTOM_BUDGET_OPTION, formatINR } from '../utils/budget.js';
 
 const LOCAL_DRAFT_KEY = 'briefready_optin_draft_v1';
+const SESSION_KEY = 'briefready_workspace_session_v1';
+const AUTO_HISTORY_KEY = 'briefready_history_autosave_v1';
+const RESUME_KEY = 'briefready_resume_v1';
 
 const QUICK_DOMAINS = [
   { id: 'website', label: 'Website' },
@@ -46,20 +69,63 @@ const LOADING_STAGES = [
   'Finding missing decisions…'
 ];
 
+const EMPTY_PROJECT_META = {
+  projectType: 'general',
+  projectTypeLabel: 'General Project',
+  projectStatus: 'draft',
+  projectStatusLabel: 'Draft',
+  versionLabel: '',
+  versionTag: 'v1',
+  tags: [],
+  archived: false,
+  updatedAt: null
+};
+
+function projectMetaFromRecord(record = {}) {
+  if (!record) return { ...EMPTY_PROJECT_META };
+  const summary = deriveProjectSummary(record);
+  return {
+    projectType: summary.projectType,
+    projectTypeLabel: summary.projectTypeLabel,
+    projectStatus: summary.projectStatus,
+    projectStatusLabel: summary.projectStatusLabel,
+    versionLabel: summary.versionLabel,
+    versionTag: summary.versionTag,
+    tags: summary.tags,
+    archived: record.archived === true,
+    updatedAt: record.updatedAt || null
+  };
+}
+
+const FIELD_TO_GAP = {
+  targetDeadline: 'gen_deadline',
+  budget: 'gen_budget',
+  definitionOfDone: 'gen_definition_of_done'
+};
+
+function resolvedGapIdForField(result, field) {
+  const gapFieldId = FIELD_TO_GAP[field];
+  if (!gapFieldId) return `FIELD-${field}`;
+  const gap = (result?.missingEssentials || []).find((item) => item.fieldId === gapFieldId);
+  return gap?.id || `FIELD-${field}`;
+}
+
 export default function WorkspacePage() {
   const { authToken, customGeminiKey, customGeminiModel, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const briefParam = searchParams.get('brief');
   const [requestText, setRequestText] = useState('');
   const [saveDraftOptIn, setSaveDraftOptIn] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [restoringBrief, setRestoringBrief] = useState(false);
   const [loadingStageIdx, setLoadingStageIdx] = useState(0);
   const [errorMsg, setErrorMsg] = useState(null);
   const [result, setResult] = useState(null);
 
   // Interactive workspace states
-  const [activeTab, setActiveTab] = useState('requirements'); // requirements | brief | questions | ledger
+  const [activeTab, setActiveTab] = useState('requirements'); // requirements | brief | questions | ledger | client
   const [statusFilter, setStatusFilter] = useState('all'); // all | confirmed | unclear | missing | user_confirmed
   const [mobilePane, setMobilePane] = useState('gaps'); // request | gaps | brief
   const [highlightedSpan, setHighlightedSpan] = useState(null); // { start, end, id }
@@ -83,11 +149,348 @@ export default function WorkspacePage() {
   const [quickDomain, setQuickDomain] = useState('');
   const [quickTimeline, setQuickTimeline] = useState('');
   const [quickBudget, setQuickBudget] = useState('');
+  const [quickBudgetCustom, setQuickBudgetCustom] = useState('');
   const [quickIntent, setQuickIntent] = useState('');
 
   const [saveSuccessMsg, setSaveSuccessMsg] = useState(null);
 
+  // Versioning, sharing, follow-up and export state
+  const [activeBriefId, setActiveBriefId] = useState(null);
+  const [currentVersion, setCurrentVersion] = useState(1);
+  const [versions, setVersions] = useState([]);
+  const [projectTitle, setProjectTitle] = useState('');
+  const [projectMeta, setProjectMeta] = useState({ ...EMPTY_PROJECT_META });
+  const [showProjectSettings, setShowProjectSettings] = useState(false);
+  const [projectMetaBusy, setProjectMetaBusy] = useState(false);
+  const [projectMetaError, setProjectMetaError] = useState(null);
+  const [versionBusy, setVersionBusy] = useState(false);
+  const [versionError, setVersionError] = useState(null);
+  const [shareState, setShareState] = useState({
+    shareEnabled: false,
+    shareToken: null,
+    shareUpdatedAt: null
+  });
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [showVersionDrawer, setShowVersionDrawer] = useState(false);
+  const [showFollowUp, setShowFollowUp] = useState(false);
+  const [followUpBusy, setFollowUpBusy] = useState(false);
+  const [followUpError, setFollowUpError] = useState(null);
+  const [savingBrief, setSavingBrief] = useState(false);
+  const [exportBusy, setExportBusy] = useState(null);
+
+  // Chat-style workspace history
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyItems, setHistoryItems] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState(null);
+  const [historyOpeningId, setHistoryOpeningId] = useState(null);
+  const [historyRevision, setHistoryRevision] = useState(0);
+  const [historyStatus, setHistoryStatus] = useState('idle');
+  const [resumeHint, setResumeHint] = useState(null);
+  const [autoHistory, setAutoHistory] = useState(() => {
+    try {
+      return localStorage.getItem(AUTO_HISTORY_KEY) !== 'off';
+    } catch {
+      return true;
+    }
+  });
+  const autoSaveFingerprintRef = useRef('');
+
   const highlightRef = useRef(null);
+
+  // Live 4-state recomputation: suppresses answered questions and reflects
+  // voice/wizard/inline decisions without promoting client authority.
+  const live = useMemo(
+    () => recomputeBriefState({ result, userOverrides, assumptionLedger }),
+    [result, userOverrides, assumptionLedger]
+  );
+  const questions = live.questions;
+
+  const clientPreview = useMemo(() => {
+    if (!result) return null;
+    return buildSharePayload({
+      result,
+      userOverrides,
+      assumptionLedger,
+      projectTitle: deriveProjectTitle(result, userOverrides),
+      versions,
+      currentVersion,
+      shareUpdatedAt: shareState.shareUpdatedAt
+    });
+  }, [result, userOverrides, assumptionLedger, versions, currentVersion, shareState.shareUpdatedAt]);
+
+  function fingerprintBrief(resultValue, overrides = {}, ledger = []) {
+    if (!resultValue) return '';
+    return JSON.stringify({
+      result: resultValue,
+      userOverrides: overrides || {},
+      assumptionLedger: ledger || []
+    });
+  }
+
+  function cacheResumeHint(record) {
+    if (!record?._id) return;
+    const hint = {
+      id: record._id,
+      title: record.projectTitle || 'Untitled Project Brief',
+      updatedAt: record.updatedAt || new Date().toISOString(),
+      currentVersion: record.currentVersion || 1
+    };
+    setResumeHint(hint);
+    try {
+      localStorage.setItem(RESUME_KEY, JSON.stringify(hint));
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  function applyBriefRecord(record) {
+    if (!record?.snapshot) return false;
+    setResult(record.snapshot);
+    setRequestText(record.snapshot.originalRequest || record.rawPrompt || '');
+    setAssumptionLedger(record.assumptionLedger || []);
+    setUserOverrides(record.userOverrides || {});
+    setActiveBriefId(record._id || null);
+    setCurrentVersion(record.currentVersion || 1);
+    setVersions(record.versions || []);
+    setProjectTitle(record.projectTitle || deriveProjectTitle(record.snapshot, record.userOverrides || {}));
+    setProjectMeta(projectMetaFromRecord(record));
+    setShareState({
+      shareEnabled: Boolean(record.shareEnabled),
+      shareToken: record.shareToken || null,
+      shareUpdatedAt: record.shareUpdatedAt || null
+    });
+    setActiveTab('requirements');
+    setHighlightedSpan(null);
+    setEditingTarget(null);
+    autoSaveFingerprintRef.current = fingerprintBrief(
+      record.snapshot,
+      record.userOverrides || {},
+      record.assumptionLedger || []
+    );
+    cacheResumeHint(record);
+    setHistoryStatus('saved');
+    setLiveAnnouncement(`Restored ${record.projectTitle || 'saved workspace'}.`);
+    return true;
+  }
+
+  async function refreshHistory() {
+    if (!authToken) return;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const res = await fetch('/api/briefs', {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        logout();
+        navigate('/signin', { state: { from: location } });
+        return;
+      }
+      if (!res.ok) throw new Error(data.error || 'Could not load your history.');
+      setHistoryItems(data.briefs || []);
+    } catch (err) {
+      setHistoryError(err.message || 'Could not load your history.');
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  async function persistWorkspace(mode = 'manual') {
+    if (!result || !authToken) return null;
+    const fingerprint = fingerprintBrief(result, userOverrides, assumptionLedger);
+    const isAutosave = mode === 'autosave';
+    const payload = {
+      projectTitle: projectTitle.trim() || deriveProjectTitle(result, userOverrides),
+      projectType: projectMeta.projectType,
+      projectStatus: projectMeta.projectStatus,
+      tags: projectMeta.tags,
+      archived: projectMeta.archived,
+      rawPrompt: result.originalRequest,
+      result,
+      userOverrides,
+      assumptionLedger,
+      autosave: isAutosave,
+      note: isAutosave
+        ? 'Autosaved workspace'
+        : activeBriefId
+          ? `Updated revision (${assumptionLedger.length} ledger decisions)`
+          : 'Initial brief'
+    };
+    const res = await fetch(activeBriefId ? `/api/briefs/${activeBriefId}` : '/api/briefs', {
+      method: activeBriefId ? 'PUT' : 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify(payload)
+    });
+    if (res.status === 401) {
+      logout();
+      navigate('/signin', { state: { from: location } });
+      throw new Error('Signed out.');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not save this workspace.');
+    const saved = data.brief || {};
+    setActiveBriefId(saved._id || activeBriefId);
+    setCurrentVersion(saved.currentVersion || currentVersion);
+    setVersions(saved.versions || versions);
+    if (saved.projectTitle) setProjectTitle(saved.projectTitle);
+    if (saved.projectTitle || saved.projectType) setProjectMeta(projectMetaFromRecord(saved));
+    setShareState({
+      shareEnabled: Boolean(saved.shareEnabled),
+      shareToken: saved.shareToken || null,
+      shareUpdatedAt: saved.shareUpdatedAt || null
+    });
+    autoSaveFingerprintRef.current = fingerprint;
+    setHistoryStatus('saved');
+    cacheResumeHint(saved);
+    if (saved._id && briefParam !== saved._id) {
+      setSearchParams({ brief: saved._id }, { replace: true });
+    }
+    setHistoryRevision((revision) => revision + 1);
+    return saved;
+  }
+
+  const historyFingerprint = useMemo(
+    () => fingerprintBrief(result, userOverrides, assumptionLedger),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [result, userOverrides, assumptionLedger]
+  );
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(RESUME_KEY);
+      if (raw) setResumeHint(JSON.parse(raw));
+    } catch {
+      // Ignore corrupted resume hints.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (showHistory && authToken) refreshHistory();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showHistory, authToken, historyRevision]);
+
+  // Autosave: keep one live "workspace" revision per session, debounced so
+  // rapid edits do not spam history. Explicit Save still creates a snapshot.
+  useEffect(() => {
+    if (!autoHistory || !authToken || !result || !historyFingerprint) return undefined;
+    if (historyFingerprint === autoSaveFingerprintRef.current) return undefined;
+    setHistoryStatus('pending');
+    const timer = setTimeout(async () => {
+      // A manual save or restore may have completed while this timer was
+      // pending; never overwrite that newer state with a stale autosave.
+      if (historyFingerprint === autoSaveFingerprintRef.current) {
+        setHistoryStatus('saved');
+        return;
+      }
+      try {
+        await persistWorkspace('autosave');
+      } catch {
+        setHistoryStatus('error');
+      }
+    }, 1400);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoHistory, authToken, result, userOverrides, assumptionLedger, historyFingerprint, activeBriefId]);
+
+  // Keep the project addressable: if the URL loses ?brief while a saved
+  // workspace is still open (e.g. clicking the navbar Workspace link), restore it.
+  useEffect(() => {
+    if (briefParam || !activeBriefId || !result || restoringBrief) return;
+    setSearchParams({ brief: activeBriefId }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [briefParam, activeBriefId, result, restoringBrief]);
+
+  function handleOpenHistoryBrief(brief) {
+    if (!brief?._id || historyOpeningId) return;
+    setHistoryOpeningId(brief._id);
+    setRestoringBrief(true);
+    setHistoryError(null);
+    (async () => {
+      try {
+        const res = await fetch(`/api/briefs/${brief._id}`, {
+          headers: { Authorization: `Bearer ${authToken}` }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          logout();
+          navigate('/signin', { state: { from: location } });
+          return;
+        }
+        if (!res.ok) throw new Error(data.error || 'Could not open this workspace.');
+        applyBriefRecord(data.brief || {});
+        setSearchParams({ brief: brief._id }, { replace: true });
+        setShowHistory(false);
+      } catch (err) {
+        setHistoryError(err.message || 'Could not open this workspace.');
+        setErrorMsg(err.message || 'Could not open this workspace.');
+      } finally {
+        setHistoryOpeningId(null);
+        setRestoringBrief(false);
+      }
+    })();
+  }
+
+  async function handleDeleteHistory(brief) {
+    if (!brief?._id || !authToken) return;
+    if (!window.confirm(`Delete “${brief.projectTitle}” from your history? This cannot be undone.`)) {
+      return;
+    }
+    setHistoryError(null);
+    try {
+      const res = await fetch(`/api/briefs/${brief._id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      if (res.status === 401) {
+        logout();
+        navigate('/signin', { state: { from: location } });
+        return;
+      }
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || 'Could not delete this workspace.');
+      }
+      setHistoryItems((items) => items.filter((item) => item._id !== brief._id));
+      if (activeBriefId === brief._id) {
+        setActiveBriefId(null);
+        setCurrentVersion(1);
+        setVersions([]);
+        setShareState({ shareEnabled: false, shareToken: null, shareUpdatedAt: null });
+        autoSaveFingerprintRef.current = '';
+        if (briefParam === brief._id) setSearchParams({}, { replace: true });
+      }
+      if (resumeHint?.id === brief._id) {
+        setResumeHint(null);
+        try {
+          localStorage.removeItem(RESUME_KEY);
+        } catch {
+          // Ignore storage errors.
+        }
+      }
+      setHistoryRevision((revision) => revision + 1);
+      setLiveAnnouncement(`Deleted ${brief.projectTitle} from history.`);
+    } catch (err) {
+      setHistoryError(err.message || 'Could not delete this workspace.');
+    }
+  }
+
+  function toggleAutoHistory() {
+    setAutoHistory((enabled) => {
+      const next = !enabled;
+      try {
+        localStorage.setItem(AUTO_HISTORY_KEY, next ? 'on' : 'off');
+      } catch {
+        // Ignore storage errors.
+      }
+      setHistoryStatus(next ? 'idle' : 'off');
+      return next;
+    });
+  }
 
   const handleLoadExample = useCallback(async () => {
     try {
@@ -108,8 +511,28 @@ export default function WorkspacePage() {
     }
   }, [authToken, location, logout, navigate]);
 
-  // Handle ?example=1 query or loadedPrompt from Saved Briefs
+  // Handle ?example=1 query, a full saved brief, a deep-linked project, or a legacy prompt
   useEffect(() => {
+    const loadedBrief = location.state?.loadedBrief;
+    if (loadedBrief) {
+      if (loadedBrief.snapshot) {
+        applyBriefRecord(loadedBrief);
+      } else {
+        setResult(null);
+        setRequestText(loadedBrief.rawPrompt || '');
+      }
+      // Keep the project addressable so a refresh reopens this exact screen.
+      navigate(
+        {
+          pathname: location.pathname,
+          search: loadedBrief._id
+            ? `?brief=${encodeURIComponent(loadedBrief._id)}`
+            : location.search
+        },
+        { replace: true, state: {} }
+      );
+      return;
+    }
     if (location.state?.loadedPrompt) {
       setResult(null);
       setRequestText(location.state.loadedPrompt);
@@ -121,6 +544,112 @@ export default function WorkspacePage() {
       setSearchParams({}, { replace: true });
     }
   }, [location.state, location.pathname, navigate, searchParams, setSearchParams, handleLoadExample]);
+
+  // Deep link: /workspace?brief=<id> always opens that project screen.
+  useEffect(() => {
+    if (!briefParam || !authToken) return undefined;
+    if (result && activeBriefId === briefParam) return undefined;
+    if (location.state?.loadedBrief?._id === briefParam) return undefined;
+
+    let cancelled = false;
+    setRestoringBrief(true);
+    setErrorMsg(null);
+
+    (async () => {
+      try {
+        const res = await fetch(`/api/briefs/${briefParam}`, {
+          headers: { Authorization: `Bearer ${authToken}` }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          logout();
+          navigate('/signin', { state: { from: location } });
+          return;
+        }
+        if (!res.ok) throw new Error(data.error || 'Could not open this project.');
+        if (cancelled) return;
+
+        const record = data.brief || {};
+        if (!applyBriefRecord(record)) {
+          // Legacy saves may have no snapshot; still restore the project input.
+          setResult(null);
+          setRequestText(record.rawPrompt || '');
+          setActiveBriefId(record._id || briefParam);
+          setLiveAnnouncement(`Opened ${record.projectTitle || 'saved request'}.`);
+        }
+        setShowHistory(false);
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMsg(err.message || 'Could not open this project.');
+          setSearchParams({}, { replace: true });
+        }
+      } finally {
+        if (!cancelled) setRestoringBrief(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [briefParam, authToken]);
+
+  // Refresh resilience: restore in-progress work from this browser tab only.
+  useEffect(() => {
+    if (location.state?.loadedBrief) return;
+    // A project URL is authoritative; let the deep-link effect fetch it.
+    if (briefParam) return;
+    try {
+      const raw = sessionStorage.getItem(SESSION_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (!saved?.result) return;
+      setResult(saved.result);
+      setRequestText(saved.requestText || saved.result.originalRequest || '');
+      setAssumptionLedger(saved.assumptionLedger || []);
+      setUserOverrides(saved.userOverrides || {});
+      setActiveBriefId(saved.activeBriefId || null);
+      setCurrentVersion(saved.currentVersion || 1);
+      setVersions(saved.versions || []);
+      if (saved.shareState) setShareState(saved.shareState);
+      if (saved.activeBriefId) {
+        autoSaveFingerprintRef.current = fingerprintBrief(
+          saved.result,
+          saved.userOverrides || {},
+          saved.assumptionLedger || []
+        );
+        setSearchParams({ brief: saved.activeBriefId }, { replace: true });
+      }
+    } catch {
+      // Ignore corrupted session state.
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Persist the active analysis (never the raw request) for refresh safety.
+  useEffect(() => {
+    try {
+      if (!result) {
+        sessionStorage.removeItem(SESSION_KEY);
+        return;
+      }
+      sessionStorage.setItem(
+        SESSION_KEY,
+        JSON.stringify({
+          result,
+          requestText,
+          userOverrides,
+          assumptionLedger,
+          activeBriefId,
+          currentVersion,
+          versions,
+          shareState
+        })
+      );
+    } catch {
+      // Ignore quota/storage errors.
+    }
+  }, [result, requestText, userOverrides, assumptionLedger, activeBriefId, currentVersion, versions, shareState]);
 
   // Load opt-in draft on mount if user previously opted in
   useEffect(() => {
@@ -211,6 +740,20 @@ export default function WorkspacePage() {
         setUserOverrides({});
         setHighlightedSpan(null);
         setActiveTab('requirements');
+        setActiveBriefId(null);
+        setCurrentVersion(1);
+        setVersions([]);
+        setProjectTitle(deriveProjectTitle(data, {}));
+        setProjectMeta(
+          projectMetaFromRecord({
+            projectType: undefined,
+            domains: data.context?.domains,
+            rawPrompt: data.originalRequest,
+            currentVersion: 1
+          })
+        );
+        setShareState({ shareEnabled: false, shareToken: null, shareUpdatedAt: null });
+        if (briefParam) setSearchParams({}, { replace: true });
         if (Array.isArray(data.questions) && data.questions.length > 0) {
           setShowQuestionWizard(true);
         }
@@ -225,7 +768,14 @@ export default function WorkspacePage() {
     }
   }
 
-  function applyQuickBuilder({ domain = quickDomain, timeline = quickTimeline, budget = quickBudget, intent = quickIntent }) {
+  function applyQuickBuilder({
+    domain = quickDomain,
+    timeline = quickTimeline,
+    budget,
+    intent = quickIntent
+  } = {}) {
+    const budgetValue =
+      budget ?? (quickBudget === CUSTOM_BUDGET_OPTION ? formatINR(quickBudgetCustom) : quickBudget);
     const parts = [];
     if (domain || intent.trim()) {
       const subject = domain ? `We need a ${domain}` : 'We need a project';
@@ -233,7 +783,7 @@ export default function WorkspacePage() {
       parts.push(`${subject}${goal}.`);
     }
     if (timeline) parts.push(`Target timeline: ${timeline}.`);
-    if (budget) parts.push(`Budget: ${budget}.`);
+    if (budgetValue) parts.push(`Budget: ${budgetValue}.`);
     if (parts.length > 0) {
       setRequestText(parts.join(' '));
     }
@@ -249,10 +799,12 @@ export default function WorkspacePage() {
       value: answerValue,
       reason,
       resolvedId,
-      timestamp: new Date().toLocaleTimeString()
+      source: /^voice/i.test(reason) ? 'voice' : 'wizard',
+      timestamp: new Date().toLocaleString()
     };
 
     setAssumptionLedger((prev) => [entry, ...prev]);
+    setLiveAnnouncement(`Recorded a team decision for “${label}”.`);
 
     if (question.fieldId === 'gen_deadline') {
       setUserOverrides((prev) => ({ ...prev, targetDeadline: answerValue }));
@@ -325,13 +877,14 @@ export default function WorkspacePage() {
     e.preventDefault();
     if (!editValue.trim() || !editReason.trim() || !editingTarget || !result) return;
 
-    const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const timestamp = new Date().toLocaleString([], { hour: '2-digit', minute: '2-digit' });
     const entry = {
       id: `LEDGER-${assumptionLedger.length + 1}`,
       field: editingTarget.label,
       value: editValue.trim(),
       reason: editReason.trim(),
-      resolvedId: editingTarget.id,
+      resolvedId: resolvedGapIdForField(result, editingTarget.id),
+      source: 'inline_edit',
       timestamp
     };
 
@@ -401,6 +954,24 @@ export default function WorkspacePage() {
     setAssumptionLedger([]);
     setUserOverrides({});
     setEditingTarget(null);
+    setActiveBriefId(null);
+    setCurrentVersion(1);
+    setVersions([]);
+    setProjectTitle('');
+    setProjectMeta({ ...EMPTY_PROJECT_META });
+    setShowProjectSettings(false);
+    setProjectMetaError(null);
+    setVersionError(null);
+    setShareState({ shareEnabled: false, shareToken: null, shareUpdatedAt: null });
+    setSaveSuccessMsg(null);
+    autoSaveFingerprintRef.current = '';
+    setHistoryStatus(autoHistory ? 'idle' : 'off');
+    if (briefParam) setSearchParams({}, { replace: true });
+    try {
+      sessionStorage.removeItem(SESSION_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
   }
 
   function handleClearSavedDraft() {
@@ -410,84 +981,308 @@ export default function WorkspacePage() {
   }
 
   async function handleSaveBriefToDb() {
-    if (!result) return;
+    if (!result || savingBrief) return;
     if (!authToken) {
       navigate('/signin', { state: { from: location } });
       return;
     }
+    setSavingBrief(true);
+    setErrorMsg(null);
     try {
-      const payload = {
-        projectTitle: deriveProjectTitle(result, userOverrides),
-        rawPrompt: result.originalRequest,
-        domains: result.context?.domains || ['general'],
-        targetDeadline:
-          userOverrides.targetDeadline || result.brief?.overview?.targetDeadline?.value || 'To be confirmed',
-        budget:
-          userOverrides.budget || result.brief?.overview?.budget?.value || 'To be confirmed',
-        definitionOfDone: userOverrides.definitionOfDone || 'To be confirmed',
-        counts: {
-          confirmed: confirmedItems.length,
-          unclear: unclearItems.length,
-          missing: unresolvedMissing.length,
-          userConfirmed: userConfirmedItems.length
-        },
-        confirmedSummary: confirmedItems.map((i) => i.description),
-        questions: (result.questions || []).map((q) => q.question),
-        assumptionLedger
+      const saved = await persistWorkspace('manual');
+      if (!saved) return;
+      setSaveSuccessMsg(`Saved v${saved.currentVersion || currentVersion}`);
+      setLiveAnnouncement(`Brief saved as version ${saved.currentVersion || currentVersion}.`);
+      setTimeout(() => setSaveSuccessMsg(null), 3000);
+    } catch (err) {
+      if (err?.message !== 'Signed out.') {
+        setErrorMsg(err?.message || 'Could not save brief.');
+      }
+    } finally {
+      setSavingBrief(false);
+    }
+  }
+
+  async function callBriefEndpoint(path, options = {}) {
+    const res = await fetch(path, {
+      ...options,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+        ...(options.headers || {})
+      }
+    });
+    if (res.status === 401) {
+      logout();
+      navigate('/signin', { state: { from: location } });
+      throw new Error('Signed out.');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not update this project.');
+    return data.brief || null;
+  }
+
+  function syncVersionState(record) {
+    if (!record) return;
+    setVersions(record.versions || []);
+    setCurrentVersion(record.currentVersion || 1);
+    setProjectMeta(projectMetaFromRecord(record));
+    setHistoryRevision((revision) => revision + 1);
+  }
+
+  async function handleSaveProjectMeta(patch) {
+    if (projectMetaBusy) return;
+    if (!authToken) {
+      navigate('/signin', { state: { from: location } });
+      return;
+    }
+    setProjectMetaBusy(true);
+    setProjectMetaError(null);
+    try {
+      let id = activeBriefId;
+      if (!id) {
+        const saved = await persistWorkspace('manual');
+        id = saved?._id;
+      }
+      if (!id) throw new Error('Save this project before editing details.');
+      const record = await callBriefEndpoint(`/api/briefs/${id}/meta`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch)
+      });
+      if (record) {
+        setProjectTitle(record.projectTitle || projectTitle);
+        setProjectMeta(projectMetaFromRecord(record));
+        setVersions(record.versions || versions);
+        setCurrentVersion(record.currentVersion || currentVersion);
+        setHistoryRevision((revision) => revision + 1);
+        setShowProjectSettings(false);
+        setLiveAnnouncement('Project details updated.');
+      }
+    } catch (err) {
+      if (err.message !== 'Signed out.') {
+        setProjectMetaError(err.message || 'Could not update project details.');
+      }
+    } finally {
+      setProjectMetaBusy(false);
+    }
+  }
+
+  async function handleCreateVersion({ label = '', note = '' } = {}) {
+    if (versionBusy) return;
+    if (!authToken) {
+      navigate('/signin', { state: { from: location } });
+      return;
+    }
+    setVersionBusy(true);
+    setVersionError(null);
+    try {
+      // Snapshot the live workspace first so the named version always matches
+      // what the user is looking at, then label that new revision.
+      const saved = await persistWorkspace('manual');
+      const id = saved?._id || activeBriefId;
+      if (!id) throw new Error('Save this project before creating a version.');
+      let record = saved;
+      if (saved?.currentVersion && (label || note)) {
+        record = await callBriefEndpoint(`/api/briefs/${id}/versions/${saved.currentVersion}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ label, note })
+        });
+      }
+      syncVersionState(record || saved);
+      setLiveAnnouncement(
+        `Created version v${record?.currentVersion || saved?.currentVersion || currentVersion}.`
+      );
+    } catch (err) {
+      if (err.message !== 'Signed out.') {
+        setVersionError(err.message || 'Could not create a version.');
+      }
+    } finally {
+      setVersionBusy(false);
+    }
+  }
+
+  async function handleUpdateVersionMeta(targetVersion, patch) {
+    if (!activeBriefId || versionBusy) return;
+    setVersionBusy(true);
+    setVersionError(null);
+    try {
+      const record = await callBriefEndpoint(
+        `/api/briefs/${activeBriefId}/versions/${targetVersion}`,
+        { method: 'PATCH', body: JSON.stringify(patch) }
+      );
+      syncVersionState(record);
+    } catch (err) {
+      if (err.message !== 'Signed out.') {
+        setVersionError(err.message || 'Could not update this revision.');
+      }
+    } finally {
+      setVersionBusy(false);
+    }
+  }
+
+  async function handleDeleteVersion(targetVersion) {
+    if (!activeBriefId || versionBusy) return;
+    setVersionBusy(true);
+    setVersionError(null);
+    try {
+      const record = await callBriefEndpoint(
+        `/api/briefs/${activeBriefId}/versions/${targetVersion}`,
+        { method: 'DELETE' }
+      );
+      syncVersionState(record);
+      setLiveAnnouncement(`Deleted version v${targetVersion}.`);
+    } catch (err) {
+      if (err.message !== 'Signed out.') {
+        setVersionError(err.message || 'Could not delete this revision.');
+      }
+    } finally {
+      setVersionBusy(false);
+    }
+  }
+
+  async function handleRestoreVersion(version) {
+    if (!version?.snapshot) return;
+    if (!activeBriefId) {
+      setResult(version.snapshot);
+      setAssumptionLedger(version.assumptionLedger || []);
+      setUserOverrides(version.userOverrides || {});
+      setCurrentVersion(version.version || 1);
+      setShowVersionDrawer(false);
+      setHighlightedSpan(null);
+      setActiveTab('requirements');
+      setLiveAnnouncement(
+        `Restored version ${version.version}. Save to create a new revision from this state.`
+      );
+      return;
+    }
+    if (versionBusy) return;
+    setVersionBusy(true);
+    setVersionError(null);
+    try {
+      const record = await callBriefEndpoint(
+        `/api/briefs/${activeBriefId}/versions/${version.version}/restore`,
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      if (record) {
+        applyBriefRecord(record);
+        setShowVersionDrawer(false);
+        setLiveAnnouncement(
+          `Restored v${version.version} as new version v${record.currentVersion || currentVersion}.`
+        );
+      }
+    } catch (err) {
+      if (err.message !== 'Signed out.') {
+        setVersionError(err.message || 'Could not restore this revision.');
+      }
+    } finally {
+      setVersionBusy(false);
+    }
+  }
+
+  function handleVoiceFieldUpdate({ field, label, value, reason }) {
+    if (!field || !value) return;
+    let normalized = value;
+    if (field === 'budget' && /^\s*(?:₹|rs\.?|inr)?\s*[\d,]+(?:\.\d+)?\s*(?:rupees?|rs\.?|inr)?\s*$/i.test(value)) {
+      normalized = formatINR(value) || value;
+    }
+    const entry = {
+      id: `LED-VOICE-${Date.now()}`,
+      field: label || field,
+      value: normalized,
+      reason: reason || `Voice update: ${label || field} set to “${normalized}”`,
+      resolvedId: resolvedGapIdForField(result, field),
+      source: 'voice',
+      timestamp: new Date().toLocaleString()
+    };
+    setAssumptionLedger((prev) => [entry, ...prev]);
+    setUserOverrides((prev) => ({ ...prev, [field]: normalized }));
+    if (field === 'projectTitle') setProjectTitle(normalized);
+    setLiveAnnouncement(`${label || field} updated by voice. Recorded in the Assumption Ledger.`);
+  }
+
+  function handleVoiceAnswerTopQuestion(payload) {
+    handleAnswerWizardQuestion(payload);
+  }
+
+  async function handleFollowUpSubmit(replyText) {
+    if (!result || followUpBusy) return false;
+    setFollowUpBusy(true);
+    setFollowUpError(null);
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
       };
-      const res = await fetch('/api/briefs', {
+      if (customGeminiKey) {
+        headers['X-Gemini-Api-Key'] = customGeminiKey;
+        if (customGeminiModel) headers['X-Gemini-Model'] = customGeminiModel;
+      }
+      const res = await fetch('/api/analyze/recheck', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`
-        },
-        body: JSON.stringify(payload)
+        headers,
+        body: JSON.stringify({
+          replyText,
+          result,
+          forceDegraded: Boolean(result.flags?.degradedMode)
+        })
       });
       if (res.status === 401) {
         logout();
         navigate('/signin', { state: { from: location } });
-        return;
+        return false;
       }
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        setErrorMsg(errData.error || 'Could not save brief.');
-        return;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'The follow-up re-check could not be completed.');
+      setResult(data.result);
+      setShowFollowUp(false);
+      setActiveTab('requirements');
+      setLiveAnnouncement(
+        `Follow-up re-check complete. ${data.result.counts.confirmed} confirmed, ${data.result.counts.unclear} unclear, ${data.result.counts.missing} missing.`
+      );
+      return true;
+    } catch (err) {
+      setFollowUpError(err.message || 'The follow-up re-check could not be completed.');
+      return false;
+    } finally {
+      setFollowUpBusy(false);
+    }
+  }
+
+  async function handleExport(kind) {
+    if (!result || exportBusy) return;
+    setExportBusy(kind);
+    try {
+      const meta = { version: currentVersion, questions };
+      if (kind === 'pdf') {
+        await exportBriefAsPdf(result, userOverrides, assumptionLedger, meta);
+      } else if (kind === 'docx') {
+        await exportBriefAsDocx(result, userOverrides, assumptionLedger, meta);
+      } else {
+        exportBriefAsMarkdown(result, userOverrides, assumptionLedger, meta);
       }
-      navigate('/briefs', { state: { justSaved: true } });
+      setLiveAnnouncement(`Downloaded the ${kind.toUpperCase()} brief.`);
     } catch {
-      setErrorMsg('Could not save brief.');
+      setErrorMsg(`Could not build the ${kind.toUpperCase()} export in this browser.`);
+    } finally {
+      setExportBusy(null);
     }
   }
 
   const compiledMarkdown = useMemo(
-    () => buildClientBriefMarkdown(result, userOverrides, assumptionLedger),
-    [result, userOverrides, assumptionLedger]
+    () => buildClientBriefMarkdown(result, userOverrides, assumptionLedger, questions),
+    [result, userOverrides, assumptionLedger, questions]
   );
 
   const questionsCopyText = useMemo(
-    () => buildQuestionsCopyText(result?.questions || []),
-    [result]
+    () => buildQuestionsCopyText(questions),
+    [questions]
   );
 
-  // Partition items into the 4 always-ordered states
-  const confirmedItems = useMemo(
-    () => (result?.items || []).filter((i) => i.status === 'confirmed'),
-    [result]
-  );
-  const unclearItems = useMemo(
-    () => (result?.items || []).filter((i) => i.status === 'unclear'),
-    [result]
-  );
-  const userConfirmedItems = useMemo(
-    () => (result?.items || []).filter((i) => i.status === 'user_confirmed'),
-    [result]
-  );
-  const unresolvedMissing = useMemo(() => {
-    if (!result) return [];
-    return result.missingEssentials.filter(
-      (m) => !assumptionLedger.some((l) => l.resolvedId === m.id)
-    );
-  }, [result, assumptionLedger]);
+  // Partition items into the 4 always-ordered states (live recomputation)
+  const confirmedItems = live.confirmedItems;
+  const unclearItems = live.unclearItems;
+  const userConfirmedItems = live.userConfirmedItems;
+  const unresolvedMissing = live.unresolvedMissing;
 
   function renderHighlightedOriginal() {
     if (!result) return null;
@@ -516,51 +1311,92 @@ export default function WorkspacePage() {
       </div>
 
       <main className="br-container">
-        {result && (
-          <div className="br-workspace-toolbar">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-              <span
-                className={`br-badge ${
-                  result.flags.degradedMode ? 'br-badge-unclear' : 'br-badge-confirmed'
-                }`}
-              >
-                {result.flags.degradedMode ? 'Rule-Based Mode' : 'AI Verified'}
-              </span>
-              <span className="br-mono-tag">
-                ID: {result.analysisId}
-              </span>
-              {customGeminiKey && (
-                <span className="br-badge br-badge-user">
-                  Custom Gemini Key
-                </span>
-              )}
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-              {result.questions && result.questions.length > 0 && (
-                <button
-                  type="button"
-                  className="br-btn br-btn-sm"
-                  onClick={() => setShowQuestionWizard(true)}
-                >
-                  <MessageSquareMore size={14} /> Answer Questions ({result.questions.length})
-                </button>
-              )}
-              <button
-                type="button"
-                className="br-btn br-btn-sm br-btn-primary"
-                onClick={handleSaveBriefToDb}
-              >
-                <Save size={14} /> {saveSuccessMsg || 'Save Brief'}
-              </button>
-              <button type="button" className="br-btn br-btn-sm" onClick={handleReset}>
-                <RotateCcw size={14} /> New Request
-              </button>
-            </div>
-          </div>
+        {result && !restoringBrief && (
+          <ProjectHeader
+            projectTitle={projectTitle || deriveProjectTitle(result, userOverrides)}
+            projectTypeLabel={projectMeta.projectTypeLabel}
+            projectStatus={projectMeta.projectStatus}
+            projectStatusLabel={projectMeta.projectStatusLabel}
+            versionTag={projectMeta.versionTag}
+            updatedAt={projectMeta.updatedAt}
+            counts={live.counts}
+            questionCount={questions.length}
+            savingBrief={savingBrief}
+            saveLabel={saveSuccessMsg || 'Save version'}
+            onOpenQuestions={() => setShowQuestionWizard(true)}
+            onShare={() => setShowShareModal(true)}
+            onSave={handleSaveBriefToDb}
+            onOpenVersions={() => {
+              setVersionError(null);
+              setShowVersionDrawer(true);
+            }}
+            onOpenHistory={() => setShowHistory(true)}
+            onFollowUp={() => {
+              setFollowUpError(null);
+              setShowFollowUp(true);
+            }}
+            onExport={handleExport}
+            onOpenSettings={() => {
+              setProjectMetaError(null);
+              setShowProjectSettings(true);
+            }}
+            onNewRequest={handleReset}
+          />
         )}
+        {/* Opening a deep-linked project */}
+        {restoringBrief && (
+          <section className="br-input-shell" aria-label="Opening saved project" aria-busy="true">
+            <div className="br-card br-restore-card">
+              <span className="br-mono-tag">OPENING PROJECT</span>
+              <h2 style={{ margin: '0.35rem 0' }}>Restoring your workspace…</h2>
+              <p className="br-muted-note">
+                Loading the saved brief, decisions, and version history for this project.
+              </p>
+            </div>
+          </section>
+        )}
+
         {/* Input View */}
-        {!result && !loading && (
+        {!result && !loading && !restoringBrief && (
           <section className="br-input-shell" aria-label="Paste client project request">
+            {resumeHint && (
+              <div className="br-banner br-banner-blue br-resume-banner" role="status">
+                <History size={17} style={{ flexShrink: 0 }} />
+                <div className="br-resume-copy">
+                  <strong>Continue where you left off</strong>
+                  <span>
+                    {resumeHint.title}
+                    {resumeHint.updatedAt ? ` · ${formatHistoryTime(resumeHint.updatedAt)}` : ''}
+                  </span>
+                </div>
+                <div className="br-resume-actions">
+                  <button
+                    type="button"
+                    className="br-btn br-btn-sm br-btn-primary"
+                    onClick={() =>
+                      handleOpenHistoryBrief({ _id: resumeHint.id, projectTitle: resumeHint.title })
+                    }
+                  >
+                    Resume <ArrowRight size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="br-btn br-btn-sm"
+                    onClick={() => {
+                      setResumeHint(null);
+                      try {
+                        localStorage.removeItem(RESUME_KEY);
+                      } catch {
+                        // Ignore storage errors.
+                      }
+                    }}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+
             {errorMsg && (
               <div className="br-banner br-banner-red" role="alert">
                 <AlertTriangle size={18} style={{ flexShrink: 0 }} />
@@ -582,6 +1418,13 @@ export default function WorkspacePage() {
                   onClick={handleLoadExample}
                 >
                   <Sparkles size={14} /> Try Example
+                </button>
+                <button
+                  type="button"
+                  className="br-btn br-btn-sm"
+                  onClick={() => setShowHistory(true)}
+                >
+                  <History size={14} /> History
                 </button>
               </div>
 
@@ -631,22 +1474,54 @@ export default function WorkspacePage() {
                       </select>
                     </div>
                     <div>
-                      <label className="br-field-label" htmlFor="quick-budget">3. Budget Range</label>
+                      <label className="br-field-label" htmlFor="quick-budget">3. Budget Range (INR)</label>
                       <select
                         id="quick-budget"
                         className="br-input br-select"
                         value={quickBudget}
                         onChange={(e) => {
-                          setQuickBudget(e.target.value);
-                          applyQuickBuilder({ budget: e.target.value });
+                          const next = e.target.value;
+                          setQuickBudget(next);
+                          applyQuickBuilder({
+                            budget:
+                              next === CUSTOM_BUDGET_OPTION ? formatINR(quickBudgetCustom) : next
+                          });
                         }}
                       >
                         <option value="">Not decided yet</option>
-                        <option value="under $500">Under $500</option>
-                        <option value="$500 to $1,500">$500 – $1,500</option>
-                        <option value="$1,500 to $5,000">$1,500 – $5,000</option>
-                        <option value="$5,000+">$5,000+</option>
+                        {INR_BUDGET_RANGES.map((range) => (
+                          <option key={range} value={range}>
+                            {range}
+                          </option>
+                        ))}
+                        <option value={CUSTOM_BUDGET_OPTION}>{CUSTOM_BUDGET_OPTION}</option>
                       </select>
+                      {quickBudget === CUSTOM_BUDGET_OPTION && (
+                        <div style={{ marginTop: '0.55rem' }}>
+                          <div className="br-currency-input">
+                            <span aria-hidden="true">₹</span>
+                            <input
+                              type="number"
+                              className="br-input"
+                              min="1"
+                              step="1000"
+                              inputMode="numeric"
+                              placeholder="Enter amount, e.g. 75000"
+                              aria-label="Custom budget amount in Indian rupees"
+                              value={quickBudgetCustom}
+                              onChange={(e) => {
+                                setQuickBudgetCustom(e.target.value);
+                                applyQuickBuilder({ budget: formatINR(e.target.value) });
+                              }}
+                            />
+                          </div>
+                          {formatINR(quickBudgetCustom) && (
+                            <p className="br-muted-note" style={{ marginTop: '0.3rem' }}>
+                              Added to the request as {formatINR(quickBudgetCustom)}.
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -731,7 +1606,7 @@ export default function WorkspacePage() {
         )}
 
         {/* Result Workspace */}
-        {result && !loading && (
+        {result && !loading && !restoringBrief && (
           <>
             {/* Status & Exception Banners (concise) */}
             {result.flags.degradedMode && (
@@ -769,6 +1644,22 @@ export default function WorkspacePage() {
                 </div>
               </div>
             )}
+
+            {errorMsg && (
+              <div className="br-banner br-banner-red" role="alert">
+                <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
+                <div>{errorMsg}</div>
+              </div>
+            )}
+
+            <VoiceWalkthroughBar
+              live={live}
+              questions={questions}
+              authToken={authToken}
+              onFieldUpdate={handleVoiceFieldUpdate}
+              onAnswerTopQuestion={handleVoiceAnswerTopQuestion}
+              onAnnounce={setLiveAnnouncement}
+            />
 
             {/* Mobile Segmented Control */}
             <div className="br-mobile-seg" role="tablist" aria-label="Mobile workspace view">
@@ -909,7 +1800,7 @@ export default function WorkspacePage() {
                     className="br-tab"
                     onClick={() => setActiveTab('questions')}
                   >
-                    <MessageSquareMore size={15} /> Questions ({result.questions.length})
+                    <MessageSquareMore size={15} /> Questions ({questions.length})
                   </button>
                   <button
                     type="button"
@@ -919,6 +1810,15 @@ export default function WorkspacePage() {
                     onClick={() => setActiveTab('ledger')}
                   >
                     <BookOpen size={15} /> Assumption Ledger ({assumptionLedger.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'client'}
+                    className="br-tab"
+                    onClick={() => setActiveTab('client')}
+                  >
+                    <Eye size={15} /> Client View
                   </button>
                 </div>
 
@@ -1064,6 +1964,11 @@ export default function WorkspacePage() {
                                         required
                                       />
                                     </label>
+                                    <InlineEditVoice
+                                      label={editingTarget?.label || item.description}
+                                      authToken={authToken}
+                                      onTranscript={setEditValue}
+                                    />
                                     <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>
                                       Reason for Assumption Ledger (required):
                                       <input
@@ -1158,6 +2063,11 @@ export default function WorkspacePage() {
                                         required
                                       />
                                     </label>
+                                    <InlineEditVoice
+                                      label={gap.label}
+                                      authToken={authToken}
+                                      onTranscript={setEditValue}
+                                    />
                                     <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>
                                       Reason for Assumption Ledger (required):
                                       <input
@@ -1262,6 +2172,30 @@ export default function WorkspacePage() {
                           </div>
                         </div>
                         <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="br-btn br-btn-sm"
+                            onClick={() => handleExport('pdf')}
+                            disabled={Boolean(exportBusy)}
+                          >
+                            <FileDown size={14} /> {exportBusy === 'pdf' ? 'Building…' : 'PDF'}
+                          </button>
+                          <button
+                            type="button"
+                            className="br-btn br-btn-sm"
+                            onClick={() => handleExport('docx')}
+                            disabled={Boolean(exportBusy)}
+                          >
+                            <FileDown size={14} /> {exportBusy === 'docx' ? 'Building…' : 'DOCX'}
+                          </button>
+                          <button
+                            type="button"
+                            className="br-btn br-btn-sm"
+                            onClick={() => handleExport('md')}
+                            disabled={Boolean(exportBusy)}
+                          >
+                            <Download size={14} /> Markdown
+                          </button>
                           <button
                             type="button"
                             className="br-btn br-btn-sm"
@@ -1409,6 +2343,11 @@ export default function WorkspacePage() {
                                     required
                                   />
                                 </label>
+                                <InlineEditVoice
+                                  label={editingTarget.label}
+                                  authToken={authToken}
+                                  onTranscript={setEditValue}
+                                />
                                 <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>
                                   Reason for Assumption Ledger (required):
                                   <input
@@ -1443,10 +2382,10 @@ export default function WorkspacePage() {
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.75rem', marginTop: '0.55rem' }}>
                               <div className="br-req-card" style={{ background: 'var(--bg-canvas)' }}>
                                 <div style={{ fontWeight: 700, fontSize: '0.82rem', marginBottom: '0.4rem' }}>
-                                  ✓ Confirmed / Ready ({result.deliverablesChecklist.confirmed.length + userConfirmedItems.length})
+                                  ✓ Confirmed / Ready ({live.deliverablesChecklist.confirmed.length + userConfirmedItems.length})
                                 </div>
                                 <ul style={{ margin: 0, paddingLeft: '1.1rem', fontSize: '0.84rem', display: 'grid', gap: '0.35rem' }}>
-                                  {result.deliverablesChecklist.confirmed.map((d) => (
+                                  {live.deliverablesChecklist.confirmed.map((d) => (
                                     <li key={d.id}>
                                       <strong>[Confirmed]</strong> {d.text}
                                     </li>
@@ -1456,7 +2395,7 @@ export default function WorkspacePage() {
                                       <strong>[You decided]</strong> {u.description}
                                     </li>
                                   ))}
-                                  {result.deliverablesChecklist.confirmed.length === 0 &&
+                                  {live.deliverablesChecklist.confirmed.length === 0 &&
                                     userConfirmedItems.length === 0 && (
                                       <li style={{ color: 'var(--ink-secondary)' }}>
                                         None confirmed verbatim yet.
@@ -1467,10 +2406,10 @@ export default function WorkspacePage() {
 
                               <div className="br-req-card is-missing" style={{ background: 'var(--bg-canvas)' }}>
                                 <div style={{ fontWeight: 700, fontSize: '0.82rem', marginBottom: '0.4rem' }}>
-                                  ☐ Needs to Be Done / Clarified ({result.deliverablesChecklist.provisional.length + unresolvedMissing.length})
+                                  ☐ Needs to Be Done / Clarified ({live.deliverablesChecklist.provisional.length + unresolvedMissing.length})
                                 </div>
                                 <ul style={{ margin: 0, paddingLeft: '1.1rem', fontSize: '0.84rem', display: 'grid', gap: '0.35rem' }}>
-                                  {result.deliverablesChecklist.provisional.map((p) => (
+                                  {live.deliverablesChecklist.provisional.map((p) => (
                                     <li key={p.id}>{p.text}</li>
                                   ))}
                                   {unresolvedMissing.map((m) => (
@@ -1478,7 +2417,7 @@ export default function WorkspacePage() {
                                       Resolve: {m.label} <em>(To be confirmed)</em>
                                     </li>
                                   ))}
-                                  {result.deliverablesChecklist.provisional.length === 0 &&
+                                  {live.deliverablesChecklist.provisional.length === 0 &&
                                     unresolvedMissing.length === 0 && (
                                       <li style={{ color: 'var(--ink-secondary)' }}>
                                         No pending deliverable clarifications.
@@ -1493,7 +2432,7 @@ export default function WorkspacePage() {
                           <div>
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
                               <strong style={{ fontSize: '0.92rem' }}>
-                                Potential Questions for the Client ({result.questions.length})
+                                Potential Questions for the Client ({questions.length})
                               </strong>
                               <button
                                 type="button"
@@ -1504,13 +2443,13 @@ export default function WorkspacePage() {
                                 {copiedKey === 'questions' ? 'Copied Qs!' : 'Copy Questions'}
                               </button>
                             </div>
-                            {result.questions.length === 0 ? (
+                            {questions.length === 0 ? (
                               <p style={{ margin: '0.4rem 0 0', fontSize: '0.84rem', color: 'var(--ink-secondary)' }}>
                                 No open questions needed — essentials are covered.
                               </p>
                             ) : (
                               <ol style={{ margin: '0.5rem 0 0', paddingLeft: '1.25rem', fontSize: '0.85rem', display: 'grid', gap: '0.35rem' }}>
-                                {result.questions.map((q) => (
+                                {questions.map((q) => (
                                   <li key={q.displayId}>
                                     <span className="br-badge br-badge-mono" style={{ marginRight: 6 }}>
                                       {q.priorityBand}
@@ -1547,13 +2486,13 @@ export default function WorkspacePage() {
                       </button>
                     </div>
                     <div className="br-card-body">
-                      {result.questions.length === 0 ? (
+                      {questions.length === 0 ? (
                         <p style={{ margin: 0, color: 'var(--ink-secondary)' }}>
                           No open questions required.
                         </p>
                       ) : (
                         <div className="br-item-list">
-                          {result.questions.map((q) => (
+                          {questions.map((q) => (
                             <article key={q.displayId} className="br-req-card">
                               <div className="br-req-top">
                                 <span className="br-badge br-badge-mono">
@@ -1617,6 +2556,23 @@ export default function WorkspacePage() {
                     </div>
                   </div>
                 )}
+                {/* TAB 5: Client View preview (exact public share layout) */}
+                {activeTab === 'client' && (
+                  <div>
+                    <div className="br-banner br-banner-blue" role="status" style={{ marginBottom: '0.75rem' }}>
+                      <Eye size={16} />
+                      <span>
+                        This is the exact read-only view clients see at a share link. Use Share to create or revoke the
+                        public link{activeBriefId ? '' : ' (save the brief first)'}.
+                      </span>
+                    </div>
+                    <SharedBriefView
+                      payload={clientPreview}
+                      onQuoteClick={handleShowInRequest}
+                      onExport={handleExport}
+                    />
+                  </div>
+                )}
               </section>
             </div>
 
@@ -1635,6 +2591,12 @@ export default function WorkspacePage() {
                 onClick={() => handleCopy('questions', questionsCopyText)}
               >
                 <Copy size={13} /> {copiedKey === 'questions' ? 'Copied Qs' : 'Copy Questions'}
+              </button>
+              <button type="button" className="br-btn br-btn-sm" onClick={() => handleExport('pdf')} disabled={Boolean(exportBusy)}>
+                <FileDown size={13} /> PDF
+              </button>
+              <button type="button" className="br-btn br-btn-sm" onClick={() => setShowShareModal(true)}>
+                <Share2 size={13} /> Share
               </button>
             </div>
           </>
@@ -1666,13 +2628,84 @@ export default function WorkspacePage() {
 
         <QuestionWizardModal
           isOpen={showQuestionWizard && Boolean(result)}
-          questions={result?.questions || []}
+          questions={questions}
+          authToken={authToken}
           onClose={() => setShowQuestionWizard(false)}
           onAnswerQuestion={handleAnswerWizardQuestion}
           onComplete={() => {
             setShowQuestionWizard(false);
             setActiveTab('brief');
           }}
+        />
+
+        <ShareModal
+          isOpen={showShareModal}
+          onClose={() => setShowShareModal(false)}
+          briefId={activeBriefId}
+          authToken={authToken}
+          shareEnabled={shareState.shareEnabled}
+          shareToken={shareState.shareToken}
+          shareUpdatedAt={shareState.shareUpdatedAt}
+          onShareChange={setShareState}
+        />
+
+        <VersionHistoryDrawer
+          isOpen={showVersionDrawer}
+          onClose={() => setShowVersionDrawer(false)}
+          versions={versions}
+          currentVersion={currentVersion}
+          onCreate={handleCreateVersion}
+          onUpdateMeta={handleUpdateVersionMeta}
+          onDelete={handleDeleteVersion}
+          onRestore={handleRestoreVersion}
+          busy={versionBusy}
+          error={versionError}
+        />
+
+        <ProjectSettingsModal
+          isOpen={showProjectSettings}
+          project={{
+            projectTitle: projectTitle || (result ? deriveProjectTitle(result, userOverrides) : ''),
+            projectType: projectMeta.projectType,
+            projectStatus: projectMeta.projectStatus,
+            tags: projectMeta.tags
+          }}
+          saving={projectMetaBusy}
+          error={projectMetaError}
+          onClose={() => setShowProjectSettings(false)}
+          onSave={handleSaveProjectMeta}
+        />
+
+        <FollowUpRecheckModal
+          isOpen={showFollowUp}
+          onClose={() => {
+            setShowFollowUp(false);
+            setFollowUpError(null);
+          }}
+          onSubmit={handleFollowUpSubmit}
+          busy={followUpBusy}
+          error={followUpError}
+          openQuestionCount={questions.length}
+        />
+
+        <HistoryDrawer
+          isOpen={showHistory}
+          onClose={() => setShowHistory(false)}
+          briefs={historyItems}
+          loading={historyLoading}
+          error={historyError}
+          activeBriefId={activeBriefId}
+          openingId={historyOpeningId}
+          onOpen={handleOpenHistoryBrief}
+          onDelete={handleDeleteHistory}
+          onRefresh={refreshHistory}
+          onNew={() => {
+            setShowHistory(false);
+            handleReset();
+          }}
+          autoHistory={autoHistory}
+          onToggleAutoHistory={toggleAutoHistory}
+          historyStatus={historyStatus}
         />
       </main>
     </div>

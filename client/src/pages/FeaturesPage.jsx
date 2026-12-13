@@ -129,7 +129,7 @@ export default function FeaturesPage() {
         <div className="br-cta-banner">
           <div>
             <h2>Test it yourself.</h2>
-            <p>Run edge cases or prompt injections live in the Analyzer.</p>
+            <p>Run edge cases or prompt injections live in the workspace.</p>
           </div>
           <Link to="/workspace" className="br-btn br-btn-primary br-btn-lg">
             Open Workspace <ArrowRight size={16} />

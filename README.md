@@ -82,6 +82,8 @@ These invariants are enforced by deterministic code, not by prompt wording:
 4. **No `Missing` item attributed to the client.** Missing items are labelled `Not stated by client`.
 5. **A user edit never inherits client authority.** Edits become `User-confirmed` with `Edited by you` / `You added`.
 6. **Insufficient evidence always resolves to `Unclear`.** Every gate can only demote an item, never promote it.
+7. **Public links never leak private state.** A shared status page exposes only sanitized client-facing fields — no owner ID, email, token, API key, or raw provider response — and revocation makes the link return `404`.
+8. **Voice never bypasses verification.** Dictated or read-aloud updates follow the same ledger path as typed edits and remain `User-confirmed`.
 
 ## Feature highlights
 
@@ -95,9 +97,18 @@ These invariants are enforced by deterministic code, not by prompt wording:
 - **Assumption Ledger** — every human decision requires a reason and is timestamped and traceable.
 - **One-click evidence highlighting** — jump from a claim to the exact sentence in the original request.
 - **Copy-ready output** — clean Markdown/plain text for the brief, checklist, and client questions, with a selectable fallback if clipboard access is denied.
-- **Privacy controls** — analysis requests are not persisted unless a signed-in user explicitly saves a brief; account records and saved briefs are user-scoped in MongoDB.
+- **Privacy controls** — analyses stay in the active browser tab until a signed-in user keeps them: autosave (on by default, toggleable) stores the workspace in that user's own history, and saved briefs are user-scoped in MongoDB.
 - **Graceful degradation** — if AI providers fail, the app falls back to a deterministic rules-only mode and clearly says so.
 - **Accounts and saved briefs** — JWT sign-in, user-scoped saved briefs, and optional per-request Gemini keys.
+- **Chat-style workspace history** — every analysis is autosaved as one live draft revision; a searchable history drawer and the Projects page group work by recency, show open/confirmed counts, and resume any past project exactly where it left off.
+- **Project management** — each brief becomes a project with a name, type (Website, Mobile App, UI/UX Design, API/Backend, AI/ML, General), status, tags, and a readable version tag; rename, re-type, tag, archive, or delete from one consistent menu.
+- **Per-project version control** — save the current state as a named version, rename or annotate it, pin it, restore it as a new revision, and delete guarded non-current revisions while deterministic diffs keep the audit trail intact.
+- **Search and filters** — find projects by name, request text, tag, project type, status, or version; search sits above the resume card so the library stays fast to scan.
+- **Voice-enabled guidance** — hands-free read-back of open work, dictated field updates, and spoken question walkthroughs; a 7-second no-speech or post-speech silence window stops listening once, delivers the transcript once, logs every change to the Assumption Ledger, and never grants client authority.
+- **Transparent client sharing** — a revocable `/share/:token` status page with QR handoff, verified client quotes, team decisions, remaining questions, and a version diff. Links expose only sanitized client-facing fields.
+- **Live guided questioning** — answering a question suppresses and re-ranks the remaining list immediately; budget questions offer Indian-rupee ranges with a custom amount, and pasted client follow-ups are re-checked only against the new text.
+- **Version history and exports** — each save creates a new revision with a deterministic diff; the brief, checklist, question sheet, and ledger export as PDF, DOCX, or Markdown entirely in the browser.
+- **Refresh resilience** — an in-progress analysis is restored from `sessionStorage` for the active tab without ever writing the request to the server.
 - **Responsive workspace** — a two-pane desktop review view and a segmented mobile view.
 
 ## How it works
@@ -150,13 +161,14 @@ L2 is never shown the original request, only the verified quotation — so it ca
 
 | Layer | Technology | Why |
 | :--- | :--- | :--- |
-| Frontend | React 19, Vite, react-router-dom, lucide-react, Three.js | Routed marketing and workspace UI plus a fast review surface with no heavy framework. |
+| Frontend | React 19, Vite, react-router-dom, lucide-react, Three.js, react-speech-recognition, easy-speech, compromise, qrcode.react | Routed marketing and workspace UI, offline voice command parsing, read-aloud, and CSP-safe QR handoff. |
 | Styling | Plain CSS (neo-brutalist design system) | Zero build complexity; status always encoded by icon + label + colour. |
 | Backend | Node.js, Express 4 | Single deployable service that keeps API keys server-side. |
 | Auth & persistence | JWT (`jsonwebtoken`), `bcryptjs`, MongoDB via Mongoose | User-scoped sessions and opt-in saved briefs, with an in-memory fallback for development. |
 | Validation | Ajv + JSON Schema | Strict validation at both the AI boundary and the HTTP boundary. |
 | AI providers | Google Gemini and/or OpenAI | JSON-schema structured output at `temperature: 0`, no tools, no browsing. |
-| Testing | Vitest, Supertest, Testing Library, jsdom | Unit, invariant, pipeline, API, auth, and UI tests. |
+| Exports | `jspdf` + `jspdf-autotable`, `docx`, `diff` | Deterministic client-side PDF and Word packages plus word-level revision diffs. |
+| Testing | Vitest, Supertest, Testing Library, jsdom | Unit, invariant, pipeline, API, auth, voice-intent, diff, share, and UI tests. |
 
 ## Project structure
 
@@ -168,12 +180,19 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │   └── src/
 │       ├── main.jsx
 │       ├── App.jsx             Router shell and protected routes
-│       ├── components/         Navbar, Footer, modals, 3D hero scene
+│       ├── components/         Navbar, Footer, modals, 3D hero scene,
+│       │                       project header/settings, voice walkthrough bar,
+│       │                       share/version/follow-up/history drawers
 │       ├── context/            AuthContext (JWT session state)
+│       ├── hooks/              useVoiceBrief (STT, TTS, MediaRecorder fallback)
 │       ├── pages/              Home, Features, How It Works, Workspace,
-│       │                       Saved Briefs, Sign In, Register
+│       │                       Projects, Shared Status, Sign In, Register
 │       ├── utils/
-│       │   └── briefHelpers.js Client-side brief compiler and copy formatters
+│       │   ├── briefHelpers.js Client-side brief compiler and copy formatters
+│       │   ├── budget.js       INR budget ranges and custom-amount formatting
+│       │   ├── historyGroups.js Deterministic recency buckets and timestamps
+│       │   ├── voiceSession.js Framework-free silence/no-speech session tracker
+│       │   └── exportBrief.js  PDF, DOCX, and Markdown export pipeline
 │       └── styles/
 │           └── neoBrutalism.css
 │
@@ -181,6 +200,7 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │   ├── index.js                App factory, routes, security headers, static serving
 │   ├── inputGuard.js           Validation, rate limiting, hashing, input freeze
 │   ├── pipeline.js             15-step orchestration
+│   ├── recheckEngine.js        Incremental follow-up re-check over new reply text
 │   ├── aiProvider.js           Gemini/OpenAI adapters, repair, retry, fallback
 │   ├── rulesFallbackExtractor.js Degraded-mode sentence extractor
 │   ├── verification/
@@ -190,11 +210,16 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │   ├── conflictDetector.js     Quantity conflict detection
 │   ├── briefCompiler.js        Deterministic brief and checklist compiler
 │   ├── auth.js                 Register/login handlers and JWT middleware
-│   ├── db.js                   MongoDB connection with in-memory fallback
+│   ├── db.js                   MongoDB connection with in-memory fallback,
+│   │                           filtered library queries, revisions, share tokens
 │   └── models.js               Mongoose User and BriefRecord schemas
 │
 ├── shared/                     Code shared by client, server, and tests
 │   ├── schemas.js              Ajv schemas for every AI call and API input
+│   ├── briefState.js           Four-state recomputation, snapshots, share payloads
+│   ├── briefDiff.js            Deterministic structured + word-level version diffing
+│   ├── projectMeta.js          Project type/status/tag and version-tag helpers
+│   ├── voiceIntentParser.js    Offline command parsing and spoken status summaries
 │   ├── domainTemplates.js      Versioned domain checklists and ICQP weights
 │   ├── reasonCodes.js          Status, category, domain, and reason enums
 │   └── lexicons.js             Negation, condition, optionality, vagueness lexicons
@@ -203,15 +228,21 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │   ├── api.test.js
 │   ├── auth_briefs.test.js
 │   ├── auth_ui.test.js
+│   ├── budget.test.js
 │   ├── egrv.test.js
-│   └── camrd_icqp.test.js
+│   ├── history.test.js
+│   ├── camrd_icqp.test.js
+│   ├── projects_versions.test.js
+│   └── voice_version_share.test.js
 │
 ├── docs/                       Extended documentation
 │   ├── ARCHITECTURE.md
 │   ├── API.md
-│   └── context.md
+│   └── Context.md
 │
 ├── .env.example
+├── CHANGELOG.md                One-line summary of every shipped feature and fix
+├── IMPLEMENTATION.md           Delivered project, version, UI, and voice plan
 ├── package.json
 ├── server.js                   Vercel entry point (exports the Express app)
 ├── vercel.json                 Vercel build, function, and SPA rewrite config
@@ -353,7 +384,17 @@ At least one provider key enables **AI-verified mode**. With both keys set, the 
 | `GET` | `/api/example` | Returns the sample request. Requires a Bearer JWT. |
 | `POST` | `/api/analyze` | Runs analysis. Requires a Bearer JWT. |
 | `POST` | `/api/settings/test-gemini` | Tests a user-supplied Gemini API key/model. Requires a Bearer JWT. |
-| `GET`, `POST` | `/api/briefs` | Read and manage only the signed-in user's saved briefs. Requires a Bearer JWT. |
+| `GET`, `POST` | `/api/briefs` | List up to 50 owner-scoped project summaries (newest first) or create a versioned project. Supports `q`, `type`, `status`, `shared`, `sort`, and `limit`. Requires a Bearer JWT. |
+| `GET`, `PUT` | `/api/briefs/:id` | Restore or update a saved project revision (owner-scoped); `autosave: true` refreshes the live draft. Requires a Bearer JWT. |
+| `PATCH` | `/api/briefs/:id/meta` | Rename a project or change its type, status, tags, or archive state. Requires a Bearer JWT. |
+| `POST` | `/api/briefs/:id/versions` | Save the current project state as a named revision. Requires a Bearer JWT. |
+| `PATCH` | `/api/briefs/:id/versions/:version` | Rename, annotate, pin, or unpin a revision. Requires a Bearer JWT. |
+| `DELETE` | `/api/briefs/:id/versions/:version` | Delete a guarded non-current revision. Requires a Bearer JWT. |
+| `POST` | `/api/briefs/:id/versions/:version/restore` | Restore a revision as a new current revision. Requires a Bearer JWT. |
+| `POST` | `/api/briefs/:id/share` | Create/regenerate or revoke a public share link (owner-scoped). Requires a Bearer JWT. |
+| `GET` | `/api/share/:token` | Public, rate-limited, sanitized client status view; returns `404` when revoked. |
+| `POST` | `/api/analyze/recheck` | Re-checks only a pasted client reply and merges verified new items. Requires a Bearer JWT. |
+| `POST` | `/api/voice/transcribe` | Optional server speech-to-text fallback when Web Speech is unavailable. Requires a Bearer JWT. |
 | `DELETE` | `/api/briefs/:id` | Delete one of the signed-in user's saved briefs. Requires a Bearer JWT. |
 
 ```bash
@@ -381,8 +422,8 @@ BriefReady is built around three zones with different trust levels.
 
 Additional measures:
 
-- **Protected workspace.** Analyzer and saved-brief routes require a verified JWT; analysis and example APIs enforce the same requirement server-side.
-- **Scoped persistence.** Account passwords are stored as bcrypt hashes; saved briefs are associated with their owner. Analysis input is not persisted unless explicitly saved as a brief.
+- **Protected workspace.** Workspace and project routes require a verified JWT; analysis and example APIs enforce the same requirement server-side.
+- **Scoped persistence.** Account passwords are stored as bcrypt hashes; briefs are associated with their owner. Signed-in workspaces are autosaved to that user's own history by default (toggleable); signed-out analyses are never persisted.
 - **Opt-in local draft.** The browser can save the current request to `localStorage` only when you enable the toggle. A one-click clear removes it.
 - **Rate limiting.** In-memory sliding windows per IP prevent abuse (`429` with `Retry-After` seconds in the message).
 - **Security headers.** `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
@@ -402,6 +443,8 @@ The suite runs with Vitest and covers:
 - **Protected routes** (`tests/auth_ui.test.js`) — unauthenticated workspace visits redirect to sign-in.
 - **Verification invariants** (`tests/egrv.test.js`) — exact/normalised/fuzzy span resolution, fabricated quotes, negation mismatch, dropped conditions, optional features, ungrounded numbers and actors, and the rule that no item becomes `Confirmed` without passing every gate.
 - **Gaps and questions** (`tests/camrd_icqp.test.js`) — exclusion handling, delegation questions, the 8-question cap, ranking, dependency ordering, and `To be confirmed` placeholders in the compiled brief.
+- **Voice, versions, and sharing** (`tests/voice_version_share.test.js`) — offline voice-intent classification, deterministic revision diffs, versioned save/restore, owner scoping, sanitized public share links, revocation, and incremental follow-up re-checks.
+- **Projects and version management** (`tests/projects_versions.test.js`) — project type mapping, version-tag formatting, tag normalization, owner-scoped text/type/status filters, metadata updates, named/pinned/restored revisions, guarded deletes, and voice silence/no-speech timers.
 
 Tests do not call external AI providers; pipeline tests use `forceDegraded: true`.
 
@@ -414,12 +457,11 @@ Tests do not call external AI providers; pipeline tests use `forceDegraded: true
 - **JWT secret management.** Set a stable, long random `JWT_SECRET` to preserve sessions across restarts; production startup requires it.
 - **Development fallback.** When no MongoDB URI is configured outside production, the in-memory store is temporary and loses data on restart.
 - **Evaluation harness not included.** The roadmap targets a 70-item synthetic benchmark and metrics (UCRR, EQVR, SESR, FCR); those are design targets, not scripts shipped in this repository.
-- **Export formats.** Copy-to-clipboard and Markdown text are supported; PDF export and revision comparison are not implemented.
+- **Voice recognition depends on the browser.** Live dictation uses the Web Speech API; browsers without it fall back to an optional server transcription endpoint or manual typing, and read-aloud depends on installed system voices.
 - **English-oriented lexicons.** Deterministic cue detection is tuned for English client requests.
 
 ## Roadmap
 
-- PDF export and brief revision comparison.
 - A reproducibility harness for the synthetic benchmark and public metric results.
 - Optional multi-language cue lexicons.
 - Streaming stage updates instead of timed loading labels.
@@ -461,9 +503,10 @@ Notes:
 
 | Document | Contents |
 | :--- | :--- |
-| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Module map, pipeline internals, verification gates, CAMRD taxonomy, ICQP scoring, frontend state, auth/persistence, failure handling, and extension guides. |
+| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Module map, pipeline internals, verification gates, CAMRD taxonomy, ICQP scoring, project metadata, frontend state, auth/persistence, failure handling, and extension guides. |
 | **[docs/API.md](docs/API.md)** | Endpoint reference, request/response schemas, auth, field tables, example payloads, and error handling. |
-| **[docs/context.md](docs/context.md)** | Self-contained product and technical specification, including invariants, implementation status, and next steps. |
+| **[docs/Context.md](docs/Context.md)** | Self-contained product and technical specification, including invariants, implementation status, and next steps. |
+| **[CHANGELOG.md](CHANGELOG.md)** | One-line summary of every shipped feature and fix. |
 | **[LICENSE.md](LICENSE.md)** | MIT license. |
 
 ## Team

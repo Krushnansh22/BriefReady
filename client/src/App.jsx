@@ -10,6 +10,7 @@ const WorkspacePage = lazy(() => import('./pages/WorkspacePage.jsx'));
 const HowItWorksPage = lazy(() => import('./pages/HowItWorksPage.jsx'));
 const FeaturesPage = lazy(() => import('./pages/FeaturesPage.jsx'));
 const SavedBriefsPage = lazy(() => import('./pages/SavedBriefsPage.jsx'));
+const SharedStatusPage = lazy(() => import('./pages/SharedStatusPage.jsx'));
 const SignInPage = lazy(() => import('./pages/SignInPage.jsx'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage.jsx'));
 
@@ -79,6 +80,7 @@ export default function App() {
                 />
                 <Route path="/signin" element={<SignInPage />} />
                 <Route path="/register" element={<RegisterPage />} />
+                <Route path="/share/:token" element={<SharedStatusPage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             </Suspense>

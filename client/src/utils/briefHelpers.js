@@ -11,7 +11,7 @@ export function deriveProjectTitle(result, userOverrides = {}) {
   return `${domains} — ${shape.charAt(0).toUpperCase() + shape.slice(1)} Project Brief`;
 }
 
-export function buildClientBriefMarkdown(result, userOverrides = {}, ledger = []) {
+export function buildClientBriefMarkdown(result, userOverrides = {}, ledger = [], questionsOverride = null) {
   if (!result) return '';
 
   const title = deriveProjectTitle(result, userOverrides);
@@ -113,10 +113,11 @@ export function buildClientBriefMarkdown(result, userOverrides = {}, ledger = []
   lines.push('');
 
   lines.push('## 6. Potential Questions for the Client');
-  if (!result.questions || result.questions.length === 0) {
+  const questions = Array.isArray(questionsOverride) ? questionsOverride : result.questions || [];
+  if (!questions || questions.length === 0) {
     lines.push('- *No client questions needed — essentials are covered.*');
   } else {
-    for (const q of result.questions) {
+    for (const q of questions) {
       lines.push(`${q.rank}. **[${q.priorityBand}]** ${q.question} *(${q.whyItMatters})*`);
     }
   }

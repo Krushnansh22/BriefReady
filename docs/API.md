@@ -5,7 +5,7 @@ BriefReady exposes a small JSON API from the Express server in `server/index.js`
 - **Default base URL (development):** `http://localhost:3001` (or `API_PORT` / `PORT`)
 - **Content type:** `application/json`
 - **Authentication:** `POST /api/auth/register` and `POST /api/auth/login` return a JWT; protected endpoints require `Authorization: Bearer <token>`.
-- **Persistence:** MongoDB stores account profiles and briefs explicitly saved by authenticated users; unsaved analyses are not persisted.
+- **Persistence:** MongoDB stores account profiles and briefs kept by authenticated users. A signed-in workspace autosaves to the owner's history by default and can be switched off; signed-out analyses are never persisted.
 
 For how the analysis is produced, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -22,7 +22,17 @@ For how the analysis is produced, see [ARCHITECTURE.md](ARCHITECTURE.md).
 | `GET` | `/api/example` | Returns the illustrative client request (JWT required). |
 | `POST` | `/api/analyze` | Runs the full pipeline (JWT required). |
 | `POST` | `/api/settings/test-gemini` | Tests a user-supplied Gemini key/model (JWT required). |
-| `GET`, `POST` | `/api/briefs` | Lists and saves the authenticated user's briefs. |
+| `GET`, `POST` | `/api/briefs` | Lists and saves the authenticated user's projects. |
+| `GET`, `PUT` | `/api/briefs/:id` | Restores or updates a versioned project (owner-scoped). |
+| `PATCH` | `/api/briefs/:id/meta` | Updates project name, type, status, tags, or archive state. |
+| `POST` | `/api/briefs/:id/versions` | Saves the current project state as a named revision. |
+| `PATCH` | `/api/briefs/:id/versions/:version` | Renames, annotates, pins, or unpins a revision. |
+| `DELETE` | `/api/briefs/:id/versions/:version` | Deletes a guarded non-current revision. |
+| `POST` | `/api/briefs/:id/versions/:version/restore` | Restores a revision as a new current revision. |
+| `POST` | `/api/briefs/:id/share` | Creates, regenerates, or revokes a public share link. |
+| `GET` | `/api/share/:token` | Public sanitized client status view. |
+| `POST` | `/api/analyze/recheck` | Re-checks only a pasted client follow-up (JWT required). |
+| `POST` | `/api/voice/transcribe` | Optional server speech-to-text fallback (JWT required). |
 | `DELETE` | `/api/briefs/:id` | Deletes one authenticated user's brief. |
 | `GET` | `*` | Serves `client/dist/index.html` when a production build exists (non-API paths only). |
 
@@ -36,7 +46,7 @@ curl -X POST http://localhost:3001/api/auth/register \
   -d '{"name":"John Doe","email":"john@example.com","password":"password123"}'
 ```
 
-The successful response contains `{ "token": "...", "user": { ... } }`. Login has the same response shape. Send the token as `Authorization: Bearer <token>` to `/api/auth/me`, `/api/example`, `/api/analyze`, `/api/settings/test-gemini`, and `/api/briefs`.
+The successful response contains `{ "token": "...", "user": { ... } }`. Login has the same response shape. Send the token as `Authorization: Bearer <token>` to `/api/auth/me`, `/api/example`, `/api/analyze`, `/api/analyze/recheck`, `/api/voice/transcribe`, `/api/settings/test-gemini`, and the `/api/briefs` routes.
 
 Protected API calls without a valid token return `401`. The browser also redirects unauthenticated visits to `/workspace` and `/briefs` to `/signin`, then returns users to their requested page after sign-in.
 
@@ -47,11 +57,22 @@ Protected API calls without a valid token return `401`. The browser also redirec
 | `POST /api/auth/register` | `{ name, email, password }` | `201 { token, user }` |
 | `POST /api/auth/login` | `{ email, password }` | `200 { token, user }` |
 | `GET /api/auth/me` | Bearer JWT | `200 { user }` |
-| `GET /api/briefs` | Bearer JWT | `200 { briefs }` (up to 30, newest first) |
-| `POST /api/briefs` | `{ projectTitle, rawPrompt, domains, targetDeadline, budget, definitionOfDone, counts, confirmedSummary, questions, assumptionLedger }` | `201 { brief }` |
+| `GET /api/briefs` | Bearer JWT; optional `q`, `type`, `status`, `shared`, `sort`, `limit` | `200 { briefs }` — up to 50 lightweight summaries, newest first |
+| `POST /api/briefs` | `{ projectTitle, rawPrompt, result, userOverrides, assumptionLedger, projectType?, projectStatus?, tags?, note?, autosave? }` | `201 { brief }` (creates v1) |
+| `GET /api/briefs/:id` | Bearer JWT | `200 { brief }` with full `snapshot`, `versions`, and share state |
+| `PUT /api/briefs/:id` | Same body as `POST` | `200 { brief }` (appends a version with a diff; `autosave` refreshes the current draft) |
+| `PATCH /api/briefs/:id/meta` | `{ projectTitle?, projectType?, projectStatus?, tags?, archived? }` | `200 { brief }` |
+| `POST /api/briefs/:id/versions` | `{ label?, note? }` | `201 { brief }` with the new current revision |
+| `PATCH /api/briefs/:id/versions/:version` | `{ label?, note?, pinned? }` | `200 { brief }` |
+| `DELETE /api/briefs/:id/versions/:version` | Bearer JWT | `200 { brief }`, or `400` when deleting the current revision |
+| `POST /api/briefs/:id/versions/:version/restore` | `{ note? }` | `200 { brief }` with the revision restored as a new current version |
+| `POST /api/briefs/:id/share` | `{ enabled }` | `200 { shareEnabled, shareToken, shareUpdatedAt }` |
+| `GET /api/share/:token` | None (public) | `200 { share }`, or `404` when unknown or revoked |
+| `POST /api/analyze/recheck` | `{ result, replyText, forceDegraded? }` | `200 { result }` with new items merged |
+| `POST /api/voice/transcribe` | `{ audio, mimeType, language? }` (base64 audio, max 5 MB) | `200 { text }`, or `503` when no provider key is configured |
 | `DELETE /api/briefs/:id` | Bearer JWT | `200 { ok: true }`, or `404` if not owned |
 
-Passwords are stored as bcrypt hashes. Tokens are 7-day HS256 JWTs. Every brief operation is scoped to `req.user.id`, so one account cannot read or delete another account's briefs.
+Passwords are stored as bcrypt hashes. Tokens are 7-day HS256 JWTs. Every brief operation is scoped to `req.user.id`, so one account cannot read, update, share, or delete another account's briefs.
 
 ---
 
@@ -271,7 +292,7 @@ curl -X POST http://localhost:3001/api/analyze \
       "status": "missing",
       "isDelegated": false,
       "dependsOn": null,
-      "questionText": "Do you have a target budget range or ceiling for this project?",
+      "questionText": "Do you have a target budget range or ceiling for this project, in ₹ (INR)?",
       "whyItMatters": "Budget determines whether to propose a lean MVP or full-featured build.",
       "factorScores": {
         "scope": 2,
@@ -296,7 +317,7 @@ curl -X POST http://localhost:3001/api/analyze \
       "isEssential": true,
       "dependsOn": null,
       "conditional": false,
-      "question": "Do you have a target budget range or ceiling for this project?",
+      "question": "Do you have a target budget range or ceiling for this project, in ₹ (INR)?",
       "whyItMatters": "Budget determines whether to propose a lean MVP or full-featured build.",
       "linkedItemIds": ["GAP-GEN_BUDGET"],
       "score": 15.1,
@@ -478,6 +499,71 @@ Expected characteristics:
 
 ---
 
+## Versioned briefs and sharing
+
+### `GET /api/briefs`
+
+Returns up to 50 owner-scoped project summaries: title, a short prompt excerpt, project type/status labels, tags, version tag, domains, counts, `currentVersion`, and share state. Full `snapshot` and `versions` are omitted so the library stays light; fetch a single brief before resuming it.
+
+| Query | Meaning |
+| :--- | :--- |
+| `q` | Case-insensitive match on project title, request text, tags, and version label. |
+| `type` | One of `website`, `mobile_app`, `ui_ux_design`, `api_backend`, `ai_ml`, `general`. |
+| `status` | One of `draft`, `in_review`, `shared`, `archived`. |
+| `shared` | `true` or `false` to keep only shared or unshared projects. |
+| `sort` | `recent` (default) or `oldest`. |
+| `limit` | 1–50; defaults to 50. |
+
+### `PATCH /api/briefs/:id/meta`
+
+Renames a project or updates its `projectType`, `projectStatus`, `tags`, or `archived` flag. Setting `projectStatus: "shared"` is reserved for the share endpoint, which keeps the stored status in sync when a link is created or revoked. Unknown fields, invalid enum values, and tags outside the allowed shape return `400`; a non-owner receives `404`.
+
+### `POST /api/briefs/:id/versions`
+
+Snapshots the current state as a new revision and makes it current. Accepts an optional `label` (shown in the version tag, for example `v3 · Client review`) and `note`. Pinned revisions and the current revision are never pruned; older unnamed revisions are trimmed past the 40-version cap.
+
+### `PATCH /api/briefs/:id/versions/:version`
+
+Renames (`label`), annotates (`note`), or pins (`pinned: true|false`) a stored revision without changing its snapshot.
+
+### `DELETE /api/briefs/:id/versions/:version`
+
+Deletes a guarded non-current revision. The current revision returns `400` so the workspace always has a live state to restore.
+
+### `POST /api/briefs/:id/versions/:version/restore`
+
+Restores a revision's snapshot, overrides, and ledger as a **new** current revision, preserving the audit trail instead of rewriting history. Accepts an optional `note` for the restore reason.
+
+### `PUT /api/briefs/:id`
+
+The body mirrors `POST /api/briefs`. Each accepted update appends a version record containing a snapshot, the ledger and override state at that moment, the four counts, and a deterministic diff against the previous version. `currentVersion` always points at the newest revision. Ownership is enforced before any write; a non-owner receives `404`.
+
+Passing `"autosave": true` marks the revision as a live draft: repeated autosaves refresh that draft in place instead of appending, and a later explicit save promotes it to a named revision. This keeps one workspace row per session in the user's history.
+
+### `POST /api/briefs/:id/share`
+
+`{ "enabled": true }` creates a fresh share token (regenerating replaces the old one). `{ "enabled": false }` clears the token so previously distributed links return `404`. Responses include `shareEnabled`, `shareToken`, and `shareUpdatedAt`.
+
+### `GET /api/share/:token`
+
+Public, rate-limited, and read-only. The payload is sanitized: no owner ID, email, password hash, JWT, API keys, or raw prompt. It contains the project title, verified items with client quotes, team decisions, open items, ranked questions, counts, version metadata, ledger, and the latest diff. Revoked or unknown tokens return `404`.
+
+---
+
+## `POST /api/analyze/recheck`
+
+Re-runs verification over **only** the new client reply and merges the result into the existing analysis. Prior items, ledger entries, and overrides are preserved; new statements still require a verbatim quote and every EGRV gate before becoming `Confirmed`. New requirements are renumbered `REQ-R###` and deduplicated against existing items.
+
+Request body: `{ result, replyText, forceDegraded? }`. Returns `200 { result }` with a `followUps` entry recording the re-checked text. A missing base `result` or empty `replyText` returns `400`.
+
+---
+
+## `POST /api/voice/transcribe`
+
+Optional fallback for browsers without the Web Speech API. Accepts base64-encoded audio (max 5 MB) plus `mimeType` and an optional two-letter `language`, and returns `{ text }`. Requires the server's OpenAI key; without one it returns `503`. Audio is transcribed and discarded — it is never persisted.
+
+---
+
 ## Error responses
 
 All errors return JSON with an `error` string. The input text is never echoed back and stack traces are never exposed.
@@ -510,7 +596,7 @@ All errors return JSON with an `error` string. The input text is never echoed ba
 
 ## HTTP behaviour and headers
 
-- **Body limit:** 64 KB (`express.json({ limit: '64kb' })`), in addition to the character limit.
+- **Body limit:** 8 MB (`express.json({ limit: '8mb' })`) to accommodate the optional 5 MB voice clip plus base64 overhead. Request text, brief snapshots, and audio each enforce their own stricter size limits.
 - **Response headers:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a restrictive `Content-Security-Policy`.
 - **SPA fallback:** any `GET` path that does not start with `/api/` returns `client/dist/index.html` when a build exists.
 - **No CORS middleware:** the UI is served same-origin. A separate frontend origin would need a proxy or explicit CORS configuration.
@@ -527,7 +613,7 @@ All errors return JSON with an `error` string. The input text is never echoed ba
 | `MONGODB_DB_NAME` | `briefready` | Database name when the URI has no path database. |
 | `PRIMARY_PROVIDER` | `gemini` | Provider order; the other configured provider becomes the fallback. |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | —, `gemini-2.5-flash` | Gemini credentials and model. |
-| `OPENAI_API_KEY`, `OPENAI_MODEL` | —, `gpt-4o-mini` | OpenAI credentials and model. |
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | —, `gpt-4o-mini` | OpenAI credentials and model; the key also enables `/api/voice/transcribe` (`whisper-1`). |
 | `MAX_REQUEST_CHARS` | `25000` | Input length limit. Also update `AnalysisInputSchema` if raised. |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Rate-limit window. |
 | `RATE_LIMIT_MAX_REQUESTS` | `30` | Requests per window. |

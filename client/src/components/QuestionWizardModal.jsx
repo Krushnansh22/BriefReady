@@ -1,5 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, ArrowRight, SkipForward, CheckCircle2, HelpCircle } from 'lucide-react';
+import { X, ArrowRight, SkipForward, CheckCircle2, HelpCircle, Mic, Volume2, Square, Radio } from 'lucide-react';
+import { useVoiceBrief } from '../hooks/useVoiceBrief.js';
+import { parseVoiceIntent, VOICE_INTENTS } from '../../../shared/voiceIntentParser.js';
+import {
+  INR_BUDGET_RANGES,
+  CUSTOM_BUDGET_OPTION,
+  formatINR,
+  parseINRAmount
+} from '../utils/budget.js';
 
 const PRESET_CONFIGS = {
   gen_deadline: {
@@ -14,14 +22,8 @@ const PRESET_CONFIGS = {
   },
   gen_budget: {
     type: 'dropdown_with_custom',
-    options: [
-      'Under $500 (₹40,000)',
-      '$500 – $1,500 (₹40k – ₹1.2L)',
-      '$1,500 – $5,000 (₹1.2L – ₹4L)',
-      '$5,000+ (₹4L+)',
-      'Time & materials / Hourly',
-      'Custom amount…'
-    ]
+    currency: 'INR',
+    options: [...INR_BUDGET_RANGES, CUSTOM_BUDGET_OPTION]
   },
   gen_definition_of_done: {
     type: 'chips',
@@ -145,6 +147,7 @@ const REASON_PRESETS = [
 export default function QuestionWizardModal({
   isOpen,
   questions,
+  authToken = '',
   onClose,
   onAnswerQuestion,
   onComplete
@@ -153,27 +156,76 @@ export default function QuestionWizardModal({
   const [dropdownVal, setDropdownVal] = useState('');
   const [specificDate, setSpecificDate] = useState('');
   const [customText, setCustomText] = useState('');
+  const [customAmount, setCustomAmount] = useState('');
   const [selectedChips, setSelectedChips] = useState([]);
   const [reasonPreset, setReasonPreset] = useState(REASON_PRESETS[0]);
   const [customReason, setCustomReason] = useState('');
   const [validationError, setValidationError] = useState(null);
+  const [voiceHint, setVoiceHint] = useState('');
+
+  const voice = useVoiceBrief({
+    authToken,
+    onFinalTranscript: (text) => {
+      if (!text) return;
+      const intent = parseVoiceIntent(text, { mode: 'answer', activeQuestion: currentQuestion });
+      if (intent.intent === VOICE_INTENTS.SKIP_QUESTION || intent.intent === VOICE_INTENTS.NEXT_QUESTION) {
+        advanceOrFinish();
+        return;
+      }
+      if (intent.intent === VOICE_INTENTS.STOP_SPEAKING) {
+        voice.stopSpeaking();
+        return;
+      }
+
+      const value =
+        intent.intent === VOICE_INTENTS.UPDATE_FIELD || intent.intent === VOICE_INTENTS.ANSWER_QUESTION
+          ? intent.value || intent.answer || text
+          : text;
+      const applied = applyVoiceToControls(value, intent);
+      setValidationError(null);
+      setVoiceHint(applied || `Heard: ${value}`);
+    },
+    onNoSpeech: () => {
+      setVoiceHint('I did not catch the update. Try again or type your answer.');
+    }
+  });
 
   const currentQuestion = questions[stepIndex] || null;
   const config = useMemo(() => inferControlConfig(currentQuestion), [currentQuestion]);
 
   useEffect(() => {
+    if (!isOpen) {
+      voice.stopListening();
+      voice.stopSpeaking();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
+  useEffect(() => {
     if (!isOpen) return;
     setStepIndex(0);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setStepIndex((current) => (current >= questions.length ? 0 : current));
   }, [isOpen, questions.length]);
+
+  function readQuestionAloud() {
+    if (!currentQuestion) return;
+    voice.speak(`${currentQuestion.question}. ${currentQuestion.whyItMatters || ''}`);
+  }
 
   useEffect(() => {
     if (!currentQuestion) return;
     setValidationError(null);
     setSpecificDate('');
     setCustomText('');
+    setCustomAmount('');
     setSelectedChips([]);
     setReasonPreset(REASON_PRESETS[0]);
     setCustomReason('');
+    setVoiceHint('');
     if (config.type === 'date_dropdown' || config.type === 'dropdown_with_custom') {
       setDropdownVal(config.options[0] || '');
     } else {
@@ -191,6 +243,62 @@ export default function QuestionWizardModal({
     );
   }
 
+  function applyVoiceToControls(text, intent = {}) {
+    const value = String(text || '').trim();
+    if (!value) return '';
+
+    if (config.type === 'dropdown_with_custom' && config.currency === 'INR') {
+      const amount = value.match(/(\d[\d,]*(?:\.\d+)?)/);
+      if (amount) {
+        const cleanAmount = amount[1].replace(/,/g, '');
+        setDropdownVal(CUSTOM_BUDGET_OPTION);
+        setCustomAmount(cleanAmount);
+        return `Detected budget: ${formatINR(cleanAmount)}`;
+      }
+    }
+
+    if (config.type === 'date_dropdown') {
+      const matchingOption = config.options.find((option) =>
+        value.toLowerCase().includes(option.toLowerCase())
+      );
+      if (matchingOption) {
+        setDropdownVal(matchingOption);
+        return `Detected deadline: ${matchingOption}`;
+      }
+      setDropdownVal('Specific date…');
+      setSpecificDate(value);
+      return `Detected deadline: ${value}`;
+    }
+
+    if (config.type === 'dropdown_with_custom') {
+      const matchingOption = config.options.find((option) =>
+        value.toLowerCase().includes(option.toLowerCase())
+      );
+      if (matchingOption) {
+        setDropdownVal(matchingOption);
+        return `Detected: ${matchingOption}`;
+      }
+      setDropdownVal(CUSTOM_BUDGET_OPTION);
+      setCustomText(value);
+      return `Heard: ${value}`;
+    }
+
+    if (config.type === 'chips' || config.type === 'chips_or_text') {
+      const matched = config.options.filter((option) =>
+        value.toLowerCase().includes(option.toLowerCase())
+      );
+      if (matched.length > 0) {
+        setSelectedChips(matched);
+        return `Detected: ${matched.join(', ')}`;
+      }
+      setCustomText(value);
+      return `Heard: ${value}`;
+    }
+
+    setCustomText(value);
+    return `Heard: ${value}`;
+  }
+
   function buildAnswerValue() {
     if (config.type === 'date_dropdown') {
       if (dropdownVal === 'Specific date…') {
@@ -200,6 +308,7 @@ export default function QuestionWizardModal({
     }
     if (config.type === 'dropdown_with_custom') {
       if (dropdownVal.startsWith('Custom')) {
+        if (config.currency === 'INR') return formatINR(customAmount);
         return customText.trim();
       }
       return dropdownVal;
@@ -224,7 +333,11 @@ export default function QuestionWizardModal({
     e.preventDefault();
     const answerValue = buildAnswerValue();
     if (!answerValue) {
-      setValidationError('Please choose an option or enter a short answer (or click Skip).');
+      setValidationError(
+        config.currency === 'INR' && dropdownVal === CUSTOM_BUDGET_OPTION
+          ? 'Enter a valid custom amount in rupees, for example 75000.'
+          : 'Please choose an option or enter a short answer (or click Skip).'
+      );
       return;
     }
     const finalReason =
@@ -266,6 +379,51 @@ export default function QuestionWizardModal({
             <span>{currentQuestion.question}</span>
           </h2>
           <p className="br-muted-note">{currentQuestion.whyItMatters}</p>
+
+          <div className="br-wizard-voice">
+            <button
+              type="button"
+              className={`br-btn br-btn-sm ${voice.isListening ? 'br-btn-primary' : ''}`}
+              onClick={() => (voice.isListening ? voice.stopListening() : voice.startListening())}
+              disabled={!voice.sttSupported}
+            >
+              {voice.isListening ? <Radio size={13} /> : <Mic size={13} />}
+              {voice.isListening ? 'Listening… stop & record' : 'Dictate answer'}
+            </button>
+            <button type="button" className="br-btn br-btn-sm" onClick={readQuestionAloud} disabled={!voice.ttsSupported}>
+              <Volume2 size={13} /> Read question aloud
+            </button>
+            {voice.isSpeaking && (
+              <button type="button" className="br-btn br-btn-sm" onClick={voice.stopSpeaking}>
+                <Square size={12} /> Stop
+              </button>
+            )}
+            {(!voice.sttSupported && voice.fallbackSupported) && (
+              <button
+                type="button"
+                className={`br-btn br-btn-sm ${voice.fallbackRecording ? 'br-btn-primary' : ''}`}
+                onClick={() => (voice.fallbackRecording ? voice.stopFallbackRecording() : voice.startFallbackRecording())}
+                disabled={voice.fallbackBusy}
+              >
+                <Mic size={13} /> {voice.fallbackBusy ? 'Transcribing…' : voice.fallbackRecording ? 'Stop & send' : 'Record note'}
+              </button>
+            )}
+          </div>
+          {voice.transcript && (
+            <p className="br-muted-note br-wizard-transcript">
+              <strong>Heard:</strong> {voice.transcript}
+            </p>
+          )}
+          {voiceHint && (
+            <p className="br-voice-detected" role="status">
+              {voiceHint}
+            </p>
+          )}
+          {voice.micError && (
+            <div className="br-banner br-banner-amber" role="alert">
+              <span>{voice.micError}</span>
+            </div>
+          )}
 
           {/* Standardized Input Control */}
           <div className="br-wizard-control">
@@ -310,16 +468,41 @@ export default function QuestionWizardModal({
 
                 {config.type === 'dropdown_with_custom' && dropdownVal.startsWith('Custom') && (
                   <div style={{ marginTop: '0.55rem' }}>
-                    <input
-                      type="text"
-                      className="br-input"
-                      placeholder="Enter specific value…"
-                      value={customText}
-                      onChange={(e) => {
-                        setCustomText(e.target.value);
-                        setValidationError(null);
-                      }}
-                    />
+                    {config.currency === 'INR' ? (
+                      <div className="br-currency-input">
+                        <span aria-hidden="true">₹</span>
+                        <input
+                          type="number"
+                          className="br-input"
+                          min="1"
+                          step="1000"
+                          inputMode="numeric"
+                          placeholder="Enter amount in rupees, e.g. 75000"
+                          aria-label="Custom budget amount in Indian rupees"
+                          value={customAmount}
+                          onChange={(e) => {
+                            setCustomAmount(e.target.value);
+                            setValidationError(null);
+                          }}
+                        />
+                      </div>
+                    ) : (
+                      <input
+                        type="text"
+                        className="br-input"
+                        placeholder="Enter specific value…"
+                        value={customText}
+                        onChange={(e) => {
+                          setCustomText(e.target.value);
+                          setValidationError(null);
+                        }}
+                      />
+                    )}
+                    {config.currency === 'INR' && parseINRAmount(customAmount) !== null && (
+                      <p className="br-muted-note" style={{ marginTop: '0.35rem' }}>
+                        Will be recorded as {formatINR(customAmount)}.
+                      </p>
+                    )}
                   </div>
                 )}
               </>

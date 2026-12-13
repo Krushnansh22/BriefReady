@@ -1,4 +1,4 @@
-# MIT License
+# BriefReady — MIT License
 
 Copyright (c) 2026 Team Wandenreich — Rohan Kokatare, Krushnansh Meher, Atharv Rahate
 

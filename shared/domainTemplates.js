@@ -59,9 +59,10 @@ export const DOMAIN_TEMPLATES = {
       label: 'Budget range or ceiling',
       tier: 'essential',
       dependsOn: null,
-      questionTemplate: 'Do you have a target budget range or ceiling for this project?',
+      questionTemplate: 'Do you have a target budget range or ceiling for this project, in ₹ (INR)?',
       delegationQuestionTemplate: 'Would you prefer a phased estimate (MVP first) or a single fixed-scope quote?',
-      whyItMatters: 'Budget determines whether to propose a lean MVP or full-featured build.',
+      whyItMatters:
+        'Budget determines whether to propose a lean MVP or full-featured build. Agree a rupee range or ceiling up front.',
       presencePatterns: [
         /[\$₹€£]\s*\d+/i,
         /\b\d+\s*(usd|inr|eur|gbp|dollars?|rupees?|k)\b/i,

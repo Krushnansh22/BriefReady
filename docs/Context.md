@@ -13,7 +13,7 @@
   - **Krushnansh Meher** — Frontend & UX Engineering
   - **Atharv Rahate** — Backend & AI Pipeline Engineering
 - **License:** MIT (`LICENSE.md`)
-- **Repository Root:** `c:\Users\victus\Documents\Hackathons\Hackwithpune`
+- **Repository Root:** the project checkout containing `client/`, `server/`, `shared/`, and `tests/`
 
 ---
 
@@ -146,7 +146,7 @@ Every candidate passes through sequential demote-only gates:
 - **Auth (`server/auth.js`):** Password hashing with `bcryptjs`, 7-day JWTs signed with `JWT_SECRET`. Production startup fails without `JWT_SECRET`; development generates a random per-process secret, so sessions do not survive restarts unless you set one.
 - **Mongoose Models (`server/models.js`):**
   - `UserModel`: `name`, `email` (unique, lowercase), `passwordHash`, `role` (`user` | `admin`).
-  - `BriefRecordModel`: user-scoped (`userId` indexed) saved brief snapshot (`projectTitle`, `rawPrompt`, `domains`, `targetDeadline`, `budget`, `definitionOfDone`, `counts`, `confirmedSummary`, `questions`, `assumptionLedger`).
+  - `BriefRecordModel`: user-scoped (`userId` indexed) project record (`projectTitle`, `rawPrompt`, `projectType`, `projectStatus`, `tags`, `archived`, `versionLabel`, `domains`, `targetDeadline`, `budget`, `definitionOfDone`, `counts`, `confirmedSummary`, `questions`, `assumptionLedger`, `versions`, share state).
 
 ### 4.6 API Endpoints (`server/index.js`)
 | Method | Endpoint | Auth | Purpose |
@@ -158,23 +158,34 @@ Every candidate passes through sequential demote-only gates:
 | `POST` | `/api/auth/login` | No | Authenticates user and returns `{ token, user }`. |
 | `GET` | `/api/auth/me` | JWT | Returns current authenticated user profile. |
 | `POST` | `/api/settings/test-gemini` | JWT | Validates a user-supplied Gemini key/model. |
-| `GET` | `/api/briefs` | JWT | Lists up to 30 saved briefs owned by `req.user.id`. |
-| `POST` | `/api/briefs` | JWT | Saves a brief snapshot for `req.user.id`. |
+| `GET` | `/api/briefs` | JWT | Lists up to 50 owner-scoped project summaries; supports `q`, `type`, `status`, `shared`, `sort`, `limit`. |
+| `POST` | `/api/briefs` | JWT | Saves a versioned project for `req.user.id` (v1). |
+| `GET` | `/api/briefs/:id` | JWT | Restores a full snapshot, versions, and share state (owner-scoped). |
+| `PUT` | `/api/briefs/:id` | JWT | Appends a revision; `autosave: true` refreshes the live draft in place. |
+| `PATCH` | `/api/briefs/:id/meta` | JWT | Renames a project or changes its type, status, tags, or archive flag. |
+| `POST` | `/api/briefs/:id/versions` | JWT | Snapshots the current state as a named current revision. |
+| `PATCH` | `/api/briefs/:id/versions/:version` | JWT | Renames, annotates, pins, or unpins a revision. |
+| `DELETE` | `/api/briefs/:id/versions/:version` | JWT | Deletes a guarded non-current revision (`400` for the current one). |
+| `POST` | `/api/briefs/:id/versions/:version/restore` | JWT | Restores a revision as a new current revision. |
+| `POST` | `/api/briefs/:id/share` | JWT | Creates or revokes a sanitized public share link. |
+| `GET` | `/api/share/:token` | No | Public, rate-limited, sanitized client view; `404` when revoked. |
 | `DELETE` | `/api/briefs/:id` | JWT | Deletes a brief owned by `req.user.id` (`404` if not found/not owner). |
 
 ### 4.7 Frontend (`client/src/App.jsx` and `client/src/pages/`)
 - **Routing & Auth:** `App.jsx` hosts the router. Public pages are Home, Features, How It Works, Sign In, and Register; `/workspace` and `/briefs` are protected and redirect unauthenticated visitors to `/signin`. `AuthContext` stores the JWT at `briefready_auth_token_v1`.
 - **Input View:** Single textarea, illustrative example loader, pre-analysis external-AI disclosure, opt-in `localStorage` draft toggle (`briefready_optin_draft_v1`), named-stage loading indicator (*"Reading the request… Checking quotes… Finding missing decisions…"*).
-- **Two-Pane Desktop (40/60) & Mobile Segmented View (`WorkspacePage.jsx`):**
+- **Two-Pane Desktop (40/60) & Mobile Segmented View (`WorkspacePage.jsx`):** A stable `ProjectHeader` (name, type, status, tags, version tag, Questions/Share/Save and an overflow menu) sits above the panes, so the layout never shifts with the number of fields.
   - **Left Pane:** Immutable `originalRequest` with interactive evidence highlighting and scroll-to-span (`Show in request`).
   - **Right Pane:** 4 tabs — `requirements` (with status filter: all / confirmed / unclear / missing / user_confirmed), `brief` (structured brief + deliverables checklist + raw Markdown toggle), `questions` (≤ 8 ranked questions with dominant factor & priority band), and `ledger` (Assumption Ledger).
 - **Human Edits & Provenance:** Inline editing/acceptance modal requiring a mandatory reason, creating `user_confirmed` entries and timestamped Assumption Ledger records.
-- **Auth & Saved Briefs UI:** Sign-in / Register pages, API settings modal, Save Brief action, and Saved Briefs page to reload or delete past briefs.
+- **Projects & History UI:** Sign-in / Register pages, API settings modal, Save action, and a project library: a workspace drawer plus a `/briefs` Projects page. Both put search above the resume card and filter by type and status; cards are compact and show type, status, version, and open counts. Full snapshots load only when a project is opened.
+- **Project Management:** `ProjectSettingsModal` edits name, type (Website, Mobile App, UI/UX Design, API/Backend, AI/ML, General), status (draft, in review, shared, archived), and tags. `shared/projectMeta.js` is the single source for labels, normalization, version tags, and summaries.
+- **Voice, Sharing & Versions:** Voice walkthrough bar and dictation with a 7-second no-speech/post-speech silence window that delivers one transcript and says “I did not catch the update.” when silent, inline voice edits, question wizard voice navigation, INR budget ranges with custom amounts, revocable public share page with QR handoff, client-view preview, a version drawer with create/rename/pin/restore/guarded-delete and deterministic diffs, and browser-side PDF/DOCX/Markdown export.
 - **Copy/Export:** Copy buttons for Brief, Checklist, and Questions with a selectable textarea fallback if clipboard access is denied.
 
 ### 4.8 Security & Trust Boundaries
 - **Browser (Untrusted):** No API keys; escapes all text (no `dangerouslySetInnerHTML`); pre-analysis disclosure.
-- **Express Server (Trusted):** Sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`; enforces 64kb JSON body limit, rate limiting, and never logs request text or echoes input/stack traces on error.
+- **Express Server (Trusted):** Sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`; enforces an 8 MB JSON body limit, rate limiting, and never logs request text or echoes input/stack traces on error.
 - **AI Provider (Untrusted Output):** Client text is delimited inside `<CLIENT_REQUEST>` tags; models have zero tools/browsing; outputs are Ajv-validated and gated by deterministic EGRV code.
 
 ---
@@ -189,12 +200,15 @@ Every candidate passes through sequential demote-only gates:
 │   └── src/
 │       ├── main.jsx
 │       ├── App.jsx                  # Router shell, public and protected routes
-│       ├── components/              # Navbar, Footer, modals, 3D hero scene
+│       ├── components/              # Navbar, Footer, project header/settings,
+│       │                            # history/version/share/voice UI, 3D hero scene
 │       ├── context/AuthContext.jsx  # JWT session state and auth actions
+│       ├── hooks/useVoiceBrief.js   # STT with silence timers, TTS, MediaRecorder fallback
 │       ├── pages/                   # Home, Features, How It Works, Workspace,
-│       │                            # Saved Briefs, Sign In, Register
+│       │                            # Projects, Shared Status, Sign In, Register
 │       ├── styles/neoBrutalism.css  # Neo-brutalist UI and responsive styles
-│       └── utils/briefHelpers.js    # Client-side brief/checklist/questions formatters
+│       └── utils/                   # Brief compiler, INR budget presets, voice session,
+│                                    # history buckets, PDF/DOCX export
 ├── server/
 │   ├── index.js                     # Express app factory, security headers, routes, SPA fallback
 │   ├── inputGuard.js                # Ajv input validation, rate limiting, SHA-256 hash, freeze
@@ -210,7 +224,11 @@ Every candidate passes through sequential demote-only gates:
 │   ├── db.js                        # MongoDB Mongoose connection + in-memory fallback store
 │   └── models.js                    # UserModel & BriefRecordModel schemas
 ├── shared/
-│   ├── schemas.js                   # Ajv schemas (API input + Call 1, 2, 3)
+│   ├── schemas.js                   # Ajv schemas (API input + Call 1, 2, 3 + project/version)
+│   ├── briefState.js                # Four-state recomputation, snapshots, share payloads
+│   ├── briefDiff.js                 # Deterministic structured and word-level diffs
+│   ├── projectMeta.js               # Project type/status/tag and version-tag helpers
+│   ├── voiceIntentParser.js         # Offline command parsing and spoken summaries
 │   ├── domainTemplates.js           # TAXONOMY_VERSION 1.0.0 checklists & ICQP weights
 │   ├── reasonCodes.js               # Status, category, domain, shape, delivery, reason enums
 │   └── lexicons.js                  # Negation, condition, optionality, quantifier, vague lexicons
@@ -218,13 +236,19 @@ Every candidate passes through sequential demote-only gates:
 │   ├── api.test.js                  # Health, example, validation, degraded E2E, injection, non-project
 │   ├── auth_briefs.test.js          # Register/login/me JWT + user-scoped brief CRUD
 │   ├── auth_ui.test.js              # Protected route redirects
+│   ├── budget.test.js               # INR presets, custom amounts, formatting
 │   ├── camrd_icqp.test.js           # Exclusions, delegation, 8-question cap, ordering, TBC brief
-│   └── egrv.test.js                 # L0/L1/L2/L3 invariants & demote-only rule table
+│   ├── egrv.test.js                 # L0/L1/L2/L3 invariants & demote-only rule table
+│   ├── history.test.js              # Autosaved drafts, summaries, resume state
+│   ├── projects_versions.test.js    # Metadata, filters, revisions, voice timeout timers
+│   └── voice_version_share.test.js  # Voice intent, diffs, sharing, re-checks
 ├── docs/
 │   ├── API.md
 │   ├── ARCHITECTURE.md
-│   └── context.md                   # This file
+│   └── Context.md                   # This file
 ├── .env.example
+├── CHANGELOG.md
+├── IMPLEMENTATION.md
 ├── package.json
 ├── server.js                        # Vercel Express entry point
 ├── vercel.json                      # Vercel build/function/SPA config
@@ -255,12 +279,16 @@ Every candidate passes through sequential demote-only gates:
 - `npm test` — Runs `vitest run`.
 
 ### Current Test Status
-Verified via `npm test`: **5 test files passed, 23 tests passed**:
+Verified via `npm test`: **9 test files passed, 47 tests passed**:
 - `tests/egrv.test.js` (8 tests)
 - `tests/api.test.js` (8 tests)
 - `tests/camrd_icqp.test.js` (4 tests)
 - `tests/auth_briefs.test.js` (2 tests)
 - `tests/auth_ui.test.js` (1 test)
+- `tests/voice_version_share.test.js` (10 tests)
+- `tests/history.test.js` (3 tests)
+- `tests/budget.test.js` (2 tests)
+- `tests/projects_versions.test.js` (9 tests)
 
 ---
 
@@ -268,9 +296,10 @@ Verified via `npm test`: **5 test files passed, 23 tests passed**:
 
 ### Completed
 - JWT authentication, MongoDB/in-memory persistence, saved briefs, and frontend auth routes are implemented and documented across `README.md`, `docs/API.md`, `docs/ARCHITECTURE.md`, and this file.
+- Project management and per-project version control (metadata, filters, named/pinned/restored revisions) are implemented alongside voice guidance, sharing, versioning, and exports.
 - `JWT_SECRET` is documented in `.env.example` and enforced in production.
 
-### Hackathon Round 3 / Phase 4 Deliverables
+### Current Priorities
 1. **70-Item Synthetic Benchmark & Evaluation Harness:**
    - Author/label 70 synthetic requests across the 10 test categories (clear, vague, missing budget, missing deadline, conditional, exclusions, conflicts, prompt injection, multi-deliverable, non-project).
    - Add automated evaluation scripts comparing BriefReady against a single-prompt baseline on `UCRR` (target `0.00`), `EQVR` (target `>= 0.95`), `SESR` (target `>= 0.90`), `FCR` (target `<= 0.05`), CAMRD precision/recall, and ICQP relevance/duplication/suppression.
@@ -280,9 +309,8 @@ Verified via `npm test`: **5 test files passed, 23 tests passed**:
 3. **Deployment:**
    - Deploy the single Node service to Render or Railway with `MONGODB_URI`, `JWT_SECRET`, and `GEMINI_API_KEY` / `OPENAI_API_KEY` configured.
 
-### Post-Hackathon Roadmap (`README.md`)
+### Post-Launch Roadmap (`README.md`)
 4. **Product & Platform Enhancements:**
-   - PDF export and brief revision comparison.
    - Streaming stage updates (e.g., SSE) instead of timed loading labels.
    - Shared (Redis) rate limiting for multi-instance deployments.
    - Optional multi-language cue lexicons in `shared/lexicons.js`.

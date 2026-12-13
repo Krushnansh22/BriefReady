@@ -42,7 +42,7 @@ export default function SignInPage() {
             </div>
             <div className="br-auth-perk">
               <Lock size={16} />
-              <span>Analyzer also works without an account</span>
+              <span>The workspace also works without an account</span>
             </div>
           </div>
         </div>
@@ -58,7 +58,7 @@ export default function SignInPage() {
                   Workspace <ArrowRight size={15} />
                 </Link>
                 <Link to="/briefs" className="br-btn">
-                  Saved Briefs
+                  Projects
                 </Link>
               </div>
             </div>
