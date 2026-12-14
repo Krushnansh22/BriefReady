@@ -2,6 +2,8 @@
 
 **Turn messy client messages into clear project scope.**
 
+[Open the live BriefReady app](https://briefready-two-gold.vercel.app/)
+
 BriefReady is an evidence-grounded AI requirement intelligence system. Paste one client project request and get back an editable **draft brief**, a **deliverables checklist**, and a short list of **prioritised client questions** — where every line marked *confirmed* is backed by a verbatim quotation from the client's own words.
 
 Open the read-only sample at `/sample` to see a brief and its evidence without signing in.
