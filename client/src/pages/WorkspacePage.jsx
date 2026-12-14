@@ -26,7 +26,9 @@ import {
   Download,
   RefreshCw,
   FileDown,
-  ArrowRight
+  ArrowRight,
+  Code2,
+  Users
 } from 'lucide-react';
 import {
   buildClientBriefMarkdown,
@@ -44,6 +46,7 @@ import SharedBriefView from '../components/SharedBriefView.jsx';
 import HistoryDrawer from '../components/HistoryDrawer.jsx';
 import ProjectHeader from '../components/ProjectHeader.jsx';
 import ProjectSettingsModal from '../components/ProjectSettingsModal.jsx';
+import DeveloperFeedbackPanel from '../components/DeveloperFeedbackPanel.jsx';
 import { recomputeBriefState, buildSharePayload } from '../../../shared/briefState.js';
 import { deriveProjectSummary } from '../../../shared/projectMeta.js';
 import { exportBriefAsPdf, exportBriefAsDocx, exportBriefAsMarkdown } from '../utils/exportBrief.js';
@@ -70,6 +73,7 @@ const LOADING_STAGES = [
 ];
 
 const EMPTY_PROJECT_META = {
+  publicId: '',
   projectType: 'general',
   projectTypeLabel: 'General Project',
   projectStatus: 'draft',
@@ -85,6 +89,7 @@ function projectMetaFromRecord(record = {}) {
   if (!record) return { ...EMPTY_PROJECT_META };
   const summary = deriveProjectSummary(record);
   return {
+    publicId: summary.publicId,
     projectType: summary.projectType,
     projectTypeLabel: summary.projectTypeLabel,
     projectStatus: summary.projectStatus,
@@ -111,7 +116,7 @@ function resolvedGapIdForField(result, field) {
 }
 
 export default function WorkspacePage() {
-  const { authToken, customGeminiKey, customGeminiModel, logout } = useAuth();
+  const { authToken, currentUser, aiProviderHeaders, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -178,6 +183,13 @@ export default function WorkspacePage() {
   const [savingBrief, setSavingBrief] = useState(false);
   const [exportBusy, setExportBusy] = useState(null);
 
+  // Owner vs. shared access
+  const [isOwner, setIsOwner] = useState(true);
+  const [accessRole, setAccessRole] = useState('owner');
+  const [workspaceSettings, setWorkspaceSettings] = useState({});
+  const [accessList, setAccessList] = useState([]);
+  const [accessError, setAccessError] = useState(null);
+
   // Chat-style workspace history
   const [showHistory, setShowHistory] = useState(false);
   const [historyItems, setHistoryItems] = useState([]);
@@ -232,6 +244,7 @@ export default function WorkspacePage() {
     if (!record?._id) return;
     const hint = {
       id: record._id,
+      userId: currentUser?._id || '',
       title: record.projectTitle || 'Untitled Project Brief',
       updatedAt: record.updatedAt || new Date().toISOString(),
       currentVersion: record.currentVersion || 1
@@ -255,6 +268,9 @@ export default function WorkspacePage() {
     setVersions(record.versions || []);
     setProjectTitle(record.projectTitle || deriveProjectTitle(record.snapshot, record.userOverrides || {}));
     setProjectMeta(projectMetaFromRecord(record));
+    setIsOwner(record.isOwner !== false);
+    setAccessRole(record.accessRole || (record.isOwner === false ? 'viewer' : 'owner'));
+    setWorkspaceSettings(record.workspaceSettings || {});
     setShareState({
       shareEnabled: Boolean(record.shareEnabled),
       shareToken: record.shareToken || null,
@@ -299,6 +315,9 @@ export default function WorkspacePage() {
 
   async function persistWorkspace(mode = 'manual') {
     if (!result || !authToken) return null;
+    if (!isOwner) {
+      throw new Error('This project is shared with you as a read-only reviewer.');
+    }
     const fingerprint = fingerprintBrief(result, userOverrides, assumptionLedger);
     const isAutosave = mode === 'autosave';
     const payload = {
@@ -363,21 +382,57 @@ export default function WorkspacePage() {
   useEffect(() => {
     try {
       const raw = localStorage.getItem(RESUME_KEY);
-      if (raw) setResumeHint(JSON.parse(raw));
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed?.id) return;
+      if (!currentUser?._id || parsed.userId !== currentUser._id) {
+        // A resume hint from another account must never be offered.
+        localStorage.removeItem(RESUME_KEY);
+        setResumeHint(null);
+        return;
+      }
+      setResumeHint(parsed);
     } catch {
       // Ignore corrupted resume hints.
     }
-  }, []);
+  }, [currentUser?._id]);
 
   useEffect(() => {
     if (showHistory && authToken) refreshHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showHistory, authToken, historyRevision]);
 
+  // Owners can see exactly which signed-in people have opened the share link.
+  useEffect(() => {
+    if (!authToken || !activeBriefId || !isOwner) {
+      setAccessList([]);
+      return undefined;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/briefs/${activeBriefId}/access`, {
+          headers: { Authorization: `Bearer ${authToken}` }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not load project access.');
+        if (!cancelled) {
+          setAccessList(Array.isArray(data.access) ? data.access : []);
+          setAccessError(null);
+        }
+      } catch (err) {
+        if (!cancelled) setAccessError(err.message || 'Could not load project access.');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken, activeBriefId, isOwner]);
+
   // Autosave: keep one live "workspace" revision per session, debounced so
   // rapid edits do not spam history. Explicit Save still creates a snapshot.
   useEffect(() => {
-    if (!autoHistory || !authToken || !result || !historyFingerprint) return undefined;
+    if (!autoHistory || !authToken || !result || !historyFingerprint || !isOwner) return undefined;
     if (historyFingerprint === autoSaveFingerprintRef.current) return undefined;
     setHistoryStatus('pending');
     const timer = setTimeout(async () => {
@@ -423,9 +478,21 @@ export default function WorkspacePage() {
         }
         if (!res.ok) throw new Error(data.error || 'Could not open this workspace.');
         applyBriefRecord(data.brief || {});
+        if (data.brief?.workspaceSettings?.defaultView === 'developer') {
+          setActiveTab('developer');
+        }
         setSearchParams({ brief: brief._id }, { replace: true });
         setShowHistory(false);
       } catch (err) {
+        if (/not found|shared with you/i.test(err.message || '')) {
+          // The project was deleted or access was revoked; drop the stale hint.
+          setResumeHint(null);
+          try {
+            localStorage.removeItem(RESUME_KEY);
+          } catch {
+            // Ignore storage errors.
+          }
+        }
         setHistoryError(err.message || 'Could not open this workspace.');
         setErrorMsg(err.message || 'Could not open this workspace.');
       } finally {
@@ -517,6 +584,9 @@ export default function WorkspacePage() {
     if (loadedBrief) {
       if (loadedBrief.snapshot) {
         applyBriefRecord(loadedBrief);
+        if (loadedBrief.workspaceSettings?.defaultView === 'developer') {
+          setActiveTab('developer');
+        }
       } else {
         setResult(null);
         setRequestText(loadedBrief.rawPrompt || '');
@@ -575,6 +645,9 @@ export default function WorkspacePage() {
           setResult(null);
           setRequestText(record.rawPrompt || '');
           setActiveBriefId(record._id || briefParam);
+          setIsOwner(record.isOwner !== false);
+          setAccessRole(record.accessRole || (record.isOwner === false ? 'viewer' : 'owner'));
+          setWorkspaceSettings(record.workspaceSettings || {});
           setLiveAnnouncement(`Opened ${record.projectTitle || 'saved request'}.`);
         }
         setShowHistory(false);
@@ -715,12 +788,9 @@ export default function WorkspacePage() {
     try {
       const headers = {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`
+        Authorization: `Bearer ${authToken}`,
+        ...aiProviderHeaders()
       };
-      if (customGeminiKey) {
-        headers['X-Gemini-Api-Key'] = customGeminiKey;
-        if (customGeminiModel) headers['X-Gemini-Model'] = customGeminiModel;
-      }
       const res = await fetch('/api/analyze', {
         method: 'POST',
         headers,
@@ -753,6 +823,10 @@ export default function WorkspacePage() {
           })
         );
         setShareState({ shareEnabled: false, shareToken: null, shareUpdatedAt: null });
+        setIsOwner(true);
+        setAccessRole('owner');
+        setWorkspaceSettings({});
+        setAccessList([]);
         if (briefParam) setSearchParams({}, { replace: true });
         if (Array.isArray(data.questions) && data.questions.length > 0) {
           setShowQuestionWizard(true);
@@ -1054,6 +1128,8 @@ export default function WorkspacePage() {
         setProjectMeta(projectMetaFromRecord(record));
         setVersions(record.versions || versions);
         setCurrentVersion(record.currentVersion || currentVersion);
+        if (record.userOverrides) setUserOverrides(record.userOverrides);
+        if (record.workspaceSettings) setWorkspaceSettings(record.workspaceSettings);
         setHistoryRevision((revision) => revision + 1);
         setShowProjectSettings(false);
         setLiveAnnouncement('Project details updated.');
@@ -1211,12 +1287,9 @@ export default function WorkspacePage() {
     try {
       const headers = {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`
+        Authorization: `Bearer ${authToken}`,
+        ...aiProviderHeaders()
       };
-      if (customGeminiKey) {
-        headers['X-Gemini-Api-Key'] = customGeminiKey;
-        if (customGeminiModel) headers['X-Gemini-Model'] = customGeminiModel;
-      }
       const res = await fetch('/api/analyze/recheck', {
         method: 'POST',
         headers,
@@ -1252,7 +1325,14 @@ export default function WorkspacePage() {
     if (!result || exportBusy) return;
     setExportBusy(kind);
     try {
-      const meta = { version: currentVersion, questions };
+      const meta = {
+        version: currentVersion,
+        versions,
+        projectTitle: projectTitle || deriveProjectTitle(result, userOverrides),
+        projectType: projectMeta.projectType,
+        clientName: currentUser?.name || currentUser?.email || '',
+        questions
+      };
       if (kind === 'pdf') {
         await exportBriefAsPdf(result, userOverrides, assumptionLedger, meta);
       } else if (kind === 'docx') {
@@ -1314,6 +1394,7 @@ export default function WorkspacePage() {
         {result && !restoringBrief && (
           <ProjectHeader
             projectTitle={projectTitle || deriveProjectTitle(result, userOverrides)}
+            projectId={projectMeta.publicId}
             projectTypeLabel={projectMeta.projectTypeLabel}
             projectStatus={projectMeta.projectStatus}
             projectStatusLabel={projectMeta.projectStatusLabel}
@@ -1323,8 +1404,21 @@ export default function WorkspacePage() {
             questionCount={questions.length}
             savingBrief={savingBrief}
             saveLabel={saveSuccessMsg || 'Save version'}
+            isOwner={isOwner}
+            accessRole={accessRole}
             onOpenQuestions={() => setShowQuestionWizard(true)}
             onShare={() => setShowShareModal(true)}
+            onOpenDeveloperView={() => {
+              if (!activeBriefId) {
+                setErrorMsg('Save this project before opening the developer view in a new window.');
+                return;
+              }
+              window.open(
+                `/project/${activeBriefId}/developer`,
+                '_blank',
+                'noopener,noreferrer'
+              );
+            }}
             onSave={handleSaveBriefToDb}
             onOpenVersions={() => {
               setVersionError(null);
@@ -1814,6 +1908,26 @@ export default function WorkspacePage() {
                   <button
                     type="button"
                     role="tab"
+                    aria-selected={activeTab === 'developer'}
+                    className="br-tab"
+                    onClick={() => setActiveTab('developer')}
+                  >
+                    <Code2 size={15} /> Developer View
+                  </button>
+                  {isOwner && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === 'feedback'}
+                      className="br-tab"
+                      onClick={() => setActiveTab('feedback')}
+                    >
+                      <MessageSquareMore size={15} /> Feedback
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="tab"
                     aria-selected={activeTab === 'client'}
                     className="br-tab"
                     onClick={() => setActiveTab('client')}
@@ -1821,6 +1935,16 @@ export default function WorkspacePage() {
                     <Eye size={15} /> Client View
                   </button>
                 </div>
+
+                {!isOwner && (
+                  <div className="br-banner br-banner-blue" role="status" style={{ marginBottom: '0.75rem' }}>
+                    <Eye size={16} />
+                    <span>
+                      This project is shared with you as a read-only {accessRole === 'developer' ? 'developer' : 'reviewer'}.
+                      You can review the brief and submit feedback, but only the owner can edit it.
+                    </span>
+                  </div>
+                )}
 
                 {/* TAB 1: Four-State Requirements & Gaps (hover cards to inspect) */}
                 {activeTab === 'requirements' && (
@@ -1855,7 +1979,7 @@ export default function WorkspacePage() {
                                   <CheckCircle2 size={13} /> Confirmed
                                 </span>
                                 <span className="br-badge br-badge-mono">
-                                  {item.id} · {item.category}
+                                  {item.category}
                                 </span>
                               </div>
                               <p className="br-req-desc">{item.description}</p>
@@ -1912,7 +2036,7 @@ export default function WorkspacePage() {
                                   <HelpCircle size={13} /> Unclear
                                 </span>
                                 <span className="br-badge br-badge-mono">
-                                  {item.id} · {item.reasonCode}
+                                  Needs clarification
                                 </span>
                               </div>
                               <p className="br-req-desc">{item.description}</p>
@@ -1945,7 +2069,7 @@ export default function WorkspacePage() {
                                         type: 'item',
                                         id: item.id,
                                         currentVal: item.description,
-                                        label: `${item.id} (${item.category})`
+                                        label: item.category
                                       })
                                     }
                                   >
@@ -2145,7 +2269,7 @@ export default function WorkspacePage() {
                                 <span className="br-badge br-badge-user">
                                   <UserCheck size={13} /> You added / edited
                                 </span>
-                                <span className="br-badge br-badge-mono">{item.id}</span>
+                                <span className="br-badge br-badge-user">Your decision</span>
                               </div>
                               <p className="br-req-desc">{item.description}</p>
                               <div className="br-hover-details">
@@ -2496,7 +2620,7 @@ export default function WorkspacePage() {
                             <article key={q.displayId} className="br-req-card">
                               <div className="br-req-top">
                                 <span className="br-badge br-badge-mono">
-                                  {q.displayId} · {q.priorityBand}
+                                  {q.priorityBand}
                                 </span>
                                 <span className="br-badge">
                                   Dominant: {q.dominantFactor} (Score {q.score})
@@ -2556,7 +2680,145 @@ export default function WorkspacePage() {
                     </div>
                   </div>
                 )}
-                {/* TAB 5: Client View preview (exact public share layout) */}
+                {/* TAB 6: Developer view (in-app) */}
+                {activeTab === 'developer' && (
+                  <div className="br-dev-grid">
+                    <div>
+                      <div className="br-card br-dev-section">
+                        <h2>Project overview</h2>
+                        <ul className="br-dev-list">
+                          <li>
+                            <strong>Target deadline:</strong>{' '}
+                            {live.brief?.overview?.targetDeadline?.value || 'To be confirmed'}
+                          </li>
+                          <li>
+                            <strong>Budget:</strong>{' '}
+                            {live.brief?.overview?.budget?.value || 'To be confirmed'}
+                          </li>
+                          <li>
+                            <strong>Definition of done:</strong>{' '}
+                            {live.brief?.overview?.definitionOfDone?.value || 'To be confirmed'}
+                          </li>
+                          <li>
+                            <strong>Domains:</strong>{' '}
+                            {(result.context?.domains || ['general']).join(', ')}
+                          </li>
+                        </ul>
+                      </div>
+                      <div className="br-card br-dev-section">
+                        <h2>Confirmed requirements</h2>
+                        {confirmedItems.length === 0 ? (
+                          <p className="br-muted-note">No requirements are confirmed verbatim yet.</p>
+                        ) : (
+                          <ul className="br-dev-list">
+                            {confirmedItems.map((item) => (
+                              <li key={item.id}>
+                                {item.description}
+                                {item.evidence?.quote && (
+                                  <span className="br-dev-quote">“{item.evidence.quote}”</span>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                      <div className="br-card br-dev-section">
+                        <h2>Deliverables</h2>
+                        <ul className="br-dev-list">
+                          {(live.deliverablesChecklist?.confirmed || []).map((item) => (
+                            <li key={`dc-${item.id}`}>[x] {item.text}</li>
+                          ))}
+                          {userConfirmedItems.map((item) => (
+                            <li key={`du-${item.id}`}>[x] {item.description} (team decision)</li>
+                          ))}
+                          {(live.deliverablesChecklist?.provisional || []).map((item) => (
+                            <li key={`dp-${item.id}`}>[ ] {item.text}</li>
+                          ))}
+                          {unresolvedMissing.map((gap) => (
+                            <li key={`dm-${gap.id}`}>[ ] Resolve: {gap.label} (to be confirmed)</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                    <div>
+                      <DeveloperFeedbackPanel
+                        briefId={activeBriefId}
+                        authToken={authToken}
+                        isOwner={isOwner}
+                        allowSuggestions={!isOwner || workspaceSettings.allowDeveloperSuggestions !== false}
+                        allowVoice={isOwner || workspaceSettings.allowVoiceFeedback !== false}
+                      />
+                      <button
+                        type="button"
+                        className="br-btn br-btn-sm"
+                        style={{ marginTop: '0.6rem' }}
+                        onClick={() => {
+                          if (!activeBriefId) return;
+                          window.open(
+                            `/project/${activeBriefId}/developer`,
+                            '_blank',
+                            'noopener,noreferrer'
+                          );
+                        }}
+                        disabled={!activeBriefId}
+                      >
+                        <Code2 size={14} /> Open Developer View in New Window
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 7: Client feedback dashboard (owner only) */}
+                {activeTab === 'feedback' && isOwner && (
+                  <div>
+                    <DeveloperFeedbackPanel
+                      briefId={activeBriefId}
+                      authToken={authToken}
+                      isOwner
+                      allowSuggestions={false}
+                      allowVoice={false}
+                    />
+                    <div className="br-card" style={{ marginTop: '0.75rem' }}>
+                      <div className="br-card-header">
+                        <strong>
+                          <Users size={15} /> Shared access
+                        </strong>
+                        <span className="br-badge br-badge-mono">{accessList.length} people</span>
+                      </div>
+                      <div className="br-card-body">
+                        {accessError && (
+                          <div className="br-banner br-banner-error" role="alert">
+                            <span>{accessError}</span>
+                          </div>
+                        )}
+                        {accessList.length === 0 ? (
+                          <p className="br-muted-note" style={{ margin: 0 }}>
+                            No one else has opened this project yet. Share the link to invite developers.
+                          </p>
+                        ) : (
+                          <div className="br-access-list">
+                            {accessList.map((entry) => (
+                              <div key={entry.userId} className="br-access-row">
+                                <div className="br-access-identity">
+                                  <strong>{entry.name || 'Signed-in user'}</strong>
+                                  <span>{entry.email || 'No email on record'}</span>
+                                </div>
+                                <span className="br-badge br-badge-user">
+                                  {entry.role === 'developer' ? 'Developer' : 'Client'}
+                                </span>
+                                <span className="br-muted-note">
+                                  {entry.grantedVia === 'direct' ? 'Granted directly' : 'Via share link'}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* TAB 8: Client View preview (exact public share layout) */}
                 {activeTab === 'client' && (
                   <div>
                     <div className="br-banner br-banner-blue" role="status" style={{ marginBottom: '0.75rem' }}>
@@ -2595,7 +2857,7 @@ export default function WorkspacePage() {
               <button type="button" className="br-btn br-btn-sm" onClick={() => handleExport('pdf')} disabled={Boolean(exportBusy)}>
                 <FileDown size={13} /> PDF
               </button>
-              <button type="button" className="br-btn br-btn-sm" onClick={() => setShowShareModal(true)}>
+              <button type="button" className="br-btn br-btn-sm br-btn-share" onClick={() => setShowShareModal(true)}>
                 <Share2 size={13} /> Share
               </button>
             </div>
@@ -2647,6 +2909,7 @@ export default function WorkspacePage() {
           shareToken={shareState.shareToken}
           shareUpdatedAt={shareState.shareUpdatedAt}
           onShareChange={setShareState}
+          onAccessChange={setAccessList}
         />
 
         <VersionHistoryDrawer
@@ -2668,7 +2931,9 @@ export default function WorkspacePage() {
             projectTitle: projectTitle || (result ? deriveProjectTitle(result, userOverrides) : ''),
             projectType: projectMeta.projectType,
             projectStatus: projectMeta.projectStatus,
-            tags: projectMeta.tags
+            tags: projectMeta.tags,
+            userOverrides,
+            workspaceSettings
           }}
           saving={projectMetaBusy}
           error={projectMetaError}

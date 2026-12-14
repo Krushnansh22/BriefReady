@@ -14,7 +14,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 import ApiSettingsModal from './ApiSettingsModal.jsx';
 
 export default function Navbar() {
-  const { currentUser, customGeminiKey, logout } = useAuth();
+  const { currentUser, customAiKey, logout } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const navigate = useNavigate();
@@ -53,10 +53,10 @@ export default function Navbar() {
             How It Works
           </NavLink>
           <NavLink
-            to="/features"
+            to="/docs"
             className={({ isActive }) => `br-nav-link ${isActive ? 'active' : ''}`}
           >
-            Guarantees
+            Documentation
           </NavLink>
           <NavLink
             to="/workspace"
@@ -80,7 +80,7 @@ export default function Navbar() {
               </span>
               <button
                 type="button"
-                className={`br-btn br-btn-sm ${customGeminiKey ? 'br-btn-primary' : ''}`}
+                className={`br-btn br-btn-sm ${customAiKey ? 'br-btn-primary' : ''}`}
                 onClick={() => setShowSettings(true)}
                 title="API Settings"
               >
@@ -126,8 +126,8 @@ export default function Navbar() {
           <NavLink to="/how-it-works" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
             How It Works
           </NavLink>
-          <NavLink to="/features" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
-            Features & Guarantees
+          <NavLink to="/docs" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
+            Documentation
           </NavLink>
           <NavLink to="/workspace" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
             Workspace <ArrowRight size={14} />

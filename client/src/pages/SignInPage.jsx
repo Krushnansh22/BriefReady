@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { LogIn, ArrowRight, ShieldCheck, Lock } from 'lucide-react';
+import { LogIn, ArrowRight, ShieldCheck, Lock, Briefcase, Code2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
+import { ACCOUNT_ROLES, ACCOUNT_ROLE_LABELS, EMAIL_REGEX } from '../../../shared/authRules.js';
+
+const ROLE_ICONS = { client: Briefcase, developer: Code2 };
 
 export default function SignInPage() {
   const { login, currentUser } = useAuth();
@@ -11,15 +14,20 @@ export default function SignInPage() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [role, setRole] = useState('');
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   async function handleSubmit(e) {
     e.preventDefault();
     setError(null);
+    if (!EMAIL_REGEX.test(email.trim())) {
+      setError('Enter a valid email address, e.g. priya@agency.com.');
+      return;
+    }
     setSubmitting(true);
     try {
-      await login({ email, password });
+      await login({ email: email.trim().toLowerCase(), password, ...(role ? { role } : {}) });
       navigate(redirectTo, { replace: true });
     } catch (err) {
       setError(err.message || 'Could not sign in.');
@@ -93,6 +101,35 @@ export default function SignInPage() {
                 minLength={6}
                 autoComplete="current-password"
               />
+
+              <span className="br-field-label">Account Role</span>
+              <div className="br-role-grid" role="radiogroup" aria-label="Sign-in role">
+                {ACCOUNT_ROLES.map((value) => {
+                  const Icon = ROLE_ICONS[value];
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={role === value}
+                      className={`br-role-card ${role === value ? 'is-selected' : ''}`}
+                      onClick={() => setRole(role === value ? '' : value)}
+                      title={role === value ? 'Clear role selection' : undefined}
+                    >
+                      <Icon size={16} />
+                      <strong>{ACCOUNT_ROLE_LABELS[value]}</strong>
+                      <span>
+                        {value === 'client'
+                          ? 'Manage projects and share links'
+                          : 'Review shared projects and leave feedback'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="br-muted-note" style={{ margin: 0 }}>
+                Role is optional. Leave it blank to sign in without a role check.
+              </p>
 
               {error && (
                 <div className="br-banner br-banner-error" role="alert">

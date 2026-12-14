@@ -1,35 +1,62 @@
 import React, { useState, useEffect } from 'react';
-import { X, KeyRound, Eye, EyeOff, CheckCircle2, AlertTriangle, RotateCcw, Zap } from 'lucide-react';
-import { useAuth } from '../context/AuthContext.jsx';
+import {
+  X,
+  KeyRound,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  AlertTriangle,
+  RotateCcw,
+  Zap,
+  RefreshCw
+} from 'lucide-react';
+import { useAuth, DEFAULT_AI_MODELS } from '../context/AuthContext.jsx';
 
-const MODEL_OPTIONS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-pro',
-  'gemini-4-hydrogen'
+const PROVIDERS = [
+  { id: 'gemini', label: 'Google Gemini', placeholder: 'AIza...', hint: 'Get a key at aistudio.google.com' },
+  { id: 'groq', label: 'Groq', placeholder: 'gsk_...', hint: 'Get a key at console.groq.com' }
 ];
+
+const FALLBACK_MODELS = {
+  gemini: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+  groq: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'mixtral-8x7b-32768']
+};
 
 export default function ApiSettingsModal({ isOpen, onClose }) {
   const {
     authToken,
-    customGeminiKey,
-    customGeminiModel,
-    saveCustomGeminiSettings,
-    clearCustomGeminiSettings
+    customAiProvider,
+    customAiKey,
+    customAiModel,
+    saveCustomAiSettings,
+    clearCustomAiSettings
   } = useAuth();
 
-  const [apiKeyInput, setApiKeyInput] = useState(customGeminiKey || '');
-  const [modelInput, setModelInput] = useState(customGeminiModel || 'gemini-2.5-flash');
+  const [provider, setProvider] = useState(customAiProvider || 'gemini');
+  const [apiKeyInput, setApiKeyInput] = useState(customAiKey || '');
+  const [modelInput, setModelInput] = useState(customAiModel || DEFAULT_AI_MODELS.gemini);
+  const [models, setModels] = useState([]);
+  const [loadingModels, setLoadingModels] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState(null); // { ok, message, testedKey, testedModel }
+  const [testResult, setTestResult] = useState(null); // { ok, message, testedKey, testedModel, provider }
+
+  const providerMeta = PROVIDERS.find((p) => p.id === provider) || PROVIDERS[0];
 
   useEffect(() => {
     if (!isOpen) return;
-    setApiKeyInput(customGeminiKey || '');
-    setModelInput(customGeminiModel || 'gemini-2.5-flash');
+    setProvider(customAiProvider || 'gemini');
+    setApiKeyInput(customAiKey || '');
+    setModelInput(customAiModel || DEFAULT_AI_MODELS[customAiProvider] || DEFAULT_AI_MODELS.gemini);
+    setModels([]);
     setTestResult(null);
     setShowKey(false);
-  }, [isOpen, customGeminiKey, customGeminiModel]);
+    if (customAiKey) {
+      fetchModels({ silent: true, providerOverride: customAiProvider, keyOverride: customAiKey });
+    }
+    // Fetching is intentionally tied to opening the dialog with saved credentials.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, customAiProvider, customAiKey, customAiModel]);
 
   if (!isOpen) return null;
 
@@ -37,41 +64,91 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
   const isVerifiedForCurrentInput = Boolean(
     testResult?.ok &&
       testResult.testedKey === trimmedKey &&
-      testResult.testedModel === modelInput
+      testResult.testedModel === modelInput &&
+      testResult.provider === provider
   );
 
-  async function handleTestConnection() {
-    if (!trimmedKey) {
-      setTestResult({ ok: false, message: 'Enter a Gemini API key first.' });
-      return;
-    }
-    setTesting(true);
+  function handleProviderChange(nextProvider) {
+    setProvider(nextProvider);
+    setModels([]);
     setTestResult(null);
+    setModelInput(DEFAULT_AI_MODELS[nextProvider] || '');
+    setApiKeyInput(nextProvider === customAiProvider ? customAiKey || '' : '');
+  }
+
+  async function fetchModels({ silent = false, providerOverride, keyOverride } = {}) {
+    const targetProvider = providerOverride || provider;
+    const targetKey = (keyOverride ?? trimmedKey).trim();
+    const targetLabel = PROVIDERS.find((p) => p.id === targetProvider)?.label || targetProvider;
+    if (!targetKey) {
+      if (!silent) setTestResult({ ok: false, message: `Enter your ${targetLabel} API key first.` });
+      return [];
+    }
+    setLoadingModels(true);
+    if (!silent) setTestResult(null);
     try {
-      const res = await fetch('/api/settings/test-gemini', {
+      const res = await fetch('/api/settings/models', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`
         },
-        body: JSON.stringify({ apiKey: trimmedKey, model: modelInput })
+        body: JSON.stringify({ provider: targetProvider, apiKey: targetKey })
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        setTestResult({
-          ok: false,
-          message: data.error || 'Connection test failed.'
-        });
+        if (!silent) {
+          setTestResult({ ok: false, message: data.error || 'Could not list models for this key.' });
+        }
+        return [];
+      }
+      const list = Array.isArray(data.models) ? data.models : [];
+      setModels(list);
+      if (list.length > 0) {
+        setModelInput((current) =>
+          list.some((m) => m.id === current) ? current : list[0].id
+        );
+      }
+      return list;
+    } catch {
+      if (!silent) setTestResult({ ok: false, message: 'Could not reach the BriefReady server.' });
+      return [];
+    } finally {
+      setLoadingModels(false);
+    }
+  }
+
+  async function handleTestConnection() {
+    if (!trimmedKey) {
+      setTestResult({ ok: false, message: `Enter your ${providerMeta.label} API key first.` });
+      return;
+    }
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await fetch('/api/settings/test-provider', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({ provider, apiKey: trimmedKey, model: modelInput })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setTestResult({ ok: false, message: data.error || 'Connection test failed.' });
       } else {
         setTestResult({
           ok: true,
           message: data.message || 'Connection verified!',
           testedKey: trimmedKey,
-          testedModel: modelInput
+          testedModel: modelInput,
+          provider
         });
+        if (models.length === 0) fetchModels({ silent: true });
       }
     } catch {
-      setTestResult({ ok: false, message: 'Could not reach BriefReady server.' });
+      setTestResult({ ok: false, message: 'Could not reach the BriefReady server.' });
     } finally {
       setTesting(false);
     }
@@ -80,16 +157,28 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
   function handleSave(e) {
     e.preventDefault();
     if (!isVerifiedForCurrentInput) return;
-    saveCustomGeminiSettings({ apiKey: trimmedKey, model: modelInput });
+    saveCustomAiSettings({ provider, apiKey: trimmedKey, model: modelInput });
     onClose();
   }
 
   function handleReset() {
-    clearCustomGeminiSettings();
+    clearCustomAiSettings();
+    setProvider('gemini');
     setApiKeyInput('');
-    setModelInput('gemini-2.5-flash');
-    setTestResult({ ok: true, message: 'Reverted to server default API configuration.', testedKey: '', testedModel: '' });
+    setModelInput(DEFAULT_AI_MODELS.gemini);
+    setModels([]);
+    setTestResult({ ok: true, message: 'Reverted to the server default API configuration.' });
   }
+
+  const modelOptions = (() => {
+    const base = models.length > 0
+      ? models.map((m) => ({ id: m.id, label: m.label || m.id }))
+      : (FALLBACK_MODELS[provider] || []).map((id) => ({ id, label: id }));
+    if (modelInput && !base.some((m) => m.id === modelInput)) {
+      return [{ id: modelInput, label: modelInput }, ...base];
+    }
+    return base;
+  })();
 
   return (
     <div className="br-modal-backdrop" role="dialog" aria-modal="true" aria-label="API Settings">
@@ -107,9 +196,9 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
         <form className="br-card-body br-wizard-body" onSubmit={handleSave}>
           <div className="br-card-header-row">
             <span className="br-mono-tag">ACTIVE PROVIDER</span>
-            {customGeminiKey ? (
+            {customAiKey ? (
               <span className="br-badge br-badge-confirmed">
-                Custom Key (••••{customGeminiKey.slice(-4)}) · {customGeminiModel}
+                {customAiProvider === 'groq' ? 'Groq' : 'Gemini'} · ••••{customAiKey.slice(-4)} · {customAiModel}
               </span>
             ) : (
               <span className="br-badge br-badge-user">Server Default</span>
@@ -117,23 +206,43 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
           </div>
 
           <p className="br-muted-note">
-            Insert your own Gemini API key if the default quota runs out. You must test the
-            connection before saving.
+            Bring your own key for Gemini or Groq. The workspace routes each analysis to the
+            provider and model you select here.
           </p>
 
           <div>
-            <label className="br-field-label" htmlFor="settings-gemini-key">
-              Gemini API Key
+            <label className="br-field-label" htmlFor="settings-ai-provider">
+              Provider
+            </label>
+            <select
+              id="settings-ai-provider"
+              className="br-input br-select"
+              style={{ marginTop: '0.3rem' }}
+              value={provider}
+              onChange={(e) => handleProviderChange(e.target.value)}
+            >
+              {PROVIDERS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="br-field-label" htmlFor="settings-ai-key">
+              {providerMeta.label} API Key
             </label>
             <div style={{ display: 'flex', gap: '0.45rem', marginTop: '0.3rem' }}>
               <input
-                id="settings-gemini-key"
+                id="settings-ai-key"
                 type={showKey ? 'text' : 'password'}
                 className="br-input"
-                placeholder="AIza..."
+                placeholder={providerMeta.placeholder}
                 value={apiKeyInput}
                 onChange={(e) => {
                   setApiKeyInput(e.target.value);
+                  setModels([]);
                   setTestResult(null);
                 }}
                 autoComplete="off"
@@ -147,28 +256,46 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
                 {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
               </button>
             </div>
+            <div className="br-muted-note" style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
+              {providerMeta.hint}
+            </div>
           </div>
 
           <div>
-            <label className="br-field-label" htmlFor="settings-gemini-model">
-              Gemini Model
-            </label>
+            <div className="br-card-header-row" style={{ marginBottom: '0.3rem' }}>
+              <label className="br-field-label" htmlFor="settings-ai-model">
+                Model
+              </label>
+              <button
+                type="button"
+                className="br-btn br-btn-sm"
+                onClick={() => fetchModels()}
+                disabled={loadingModels || !trimmedKey}
+              >
+                <RefreshCw size={13} />{' '}
+                {loadingModels ? 'Fetching…' : models.length ? 'Refresh Models' : 'Fetch Models'}
+              </button>
+            </div>
             <select
-              id="settings-gemini-model"
+              id="settings-ai-model"
               className="br-input br-select"
-              style={{ marginTop: '0.3rem' }}
               value={modelInput}
               onChange={(e) => {
                 setModelInput(e.target.value);
                 setTestResult(null);
               }}
             >
-              {MODEL_OPTIONS.map((m) => (
-                <option key={m} value={m}>
-                  {m}
+              {modelOptions.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
                 </option>
               ))}
             </select>
+            {models.length > 0 && (
+              <div className="br-muted-note" style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>
+                {models.length} models found for this key.
+              </div>
+            )}
           </div>
 
           {testResult && (
@@ -192,7 +319,7 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
               >
                 <Zap size={14} /> {testing ? 'Testing…' : 'Test Connection'}
               </button>
-              {customGeminiKey && (
+              {customAiKey && (
                 <button type="button" className="br-btn br-btn-sm" onClick={handleReset}>
                   <RotateCcw size={14} /> Reset Default
                 </button>
@@ -206,7 +333,7 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
               title={
                 isVerifiedForCurrentInput
                   ? 'Save verified key'
-                  : 'Test connection first to validate your key'
+                  : 'Test the connection first to validate your key'
               }
             >
               Save &amp; Use Key

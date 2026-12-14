@@ -9,29 +9,61 @@ import {
 } from '../shared/schemas.js';
 
 const PROVIDER_TIMEOUT_MS = Number(process.env.PROVIDER_TIMEOUT_MS || 45000);
+const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
+const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+
+const SUPPORTED_PROVIDERS = new Set(['gemini', 'groq', 'openai']);
+
+function normalizeProvider(value) {
+  const clean = String(value || '').trim().toLowerCase();
+  return SUPPORTED_PROVIDERS.has(clean) ? clean : '';
+}
+
+function cleanKey(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function providerKey(provider, providerConfig = null) {
+  if (provider === 'gemini') {
+    return cleanKey(providerConfig?.geminiApiKey) || cleanKey(process.env.GEMINI_API_KEY);
+  }
+  if (provider === 'groq') {
+    return cleanKey(providerConfig?.groqApiKey) || cleanKey(process.env.GROQ_API_KEY);
+  }
+  if (provider === 'openai') {
+    return cleanKey(providerConfig?.openaiApiKey) || cleanKey(process.env.OPENAI_API_KEY);
+  }
+  return '';
+}
+
+function providerModel(provider, providerConfig = null) {
+  if (provider === 'gemini') {
+    return cleanKey(providerConfig?.geminiModel) || cleanKey(process.env.GEMINI_MODEL) || 'gemini-2.5-flash';
+  }
+  if (provider === 'groq') {
+    return cleanKey(providerConfig?.groqModel) || cleanKey(process.env.GROQ_MODEL) || 'llama-3.3-70b-versatile';
+  }
+  if (provider === 'openai') {
+    return cleanKey(providerConfig?.openaiModel) || cleanKey(process.env.OPENAI_MODEL) || 'gpt-4o-mini';
+  }
+  return '';
+}
 
 function getConfiguredProviders(providerConfig = null) {
-  const providers = [];
-  const primary = (process.env.PRIMARY_PROVIDER || 'gemini').toLowerCase();
+  const primary = normalizeProvider(process.env.PRIMARY_PROVIDER) || 'gemini';
+  const selected = normalizeProvider(providerConfig?.provider);
+  const available = {
+    gemini: Boolean(providerKey('gemini', providerConfig)),
+    groq: Boolean(providerKey('groq', providerConfig)),
+    openai: Boolean(providerKey('openai', providerConfig))
+  };
 
-  const hasCustomGemini = Boolean(providerConfig?.geminiApiKey && providerConfig.geminiApiKey.trim());
-  const hasGemini = hasCustomGemini || Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim());
-  const hasOpenAI = Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim());
-
-  if (hasCustomGemini) {
-    providers.push('gemini');
-    if (hasOpenAI) providers.push('openai');
-    return providers;
+  const order = [];
+  if (selected && available[selected]) order.push(selected);
+  for (const provider of [primary, 'gemini', 'groq', 'openai']) {
+    if (available[provider] && !order.includes(provider)) order.push(provider);
   }
-
-  if (primary === 'openai') {
-    if (hasOpenAI) providers.push('openai');
-    if (hasGemini) providers.push('gemini');
-  } else {
-    if (hasGemini) providers.push('gemini');
-    if (hasOpenAI) providers.push('openai');
-  }
-  return providers;
+  return order;
 }
 
 export function hasAnyProviderConfigured(providerConfig = null) {
@@ -63,10 +95,19 @@ function toGeminiSchema(node) {
   return cleaned;
 }
 
+function stripJsonFences(text) {
+  const value = String(text || '').trim();
+  if (!value.startsWith('```')) return value;
+  return value
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/```$/i, '')
+    .trim();
+}
+
 async function callGemini({ systemPrompt, userPrompt, schema, modelOverride, apiKeyOverride }) {
   const apiKey = (apiKeyOverride || process.env.GEMINI_API_KEY || '').trim();
   const model = modelOverride || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const url = `${GEMINI_BASE_URL}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const res = await fetch(url, {
     method: 'POST',
@@ -93,12 +134,51 @@ async function callGemini({ systemPrompt, userPrompt, schema, modelOverride, api
   const data = await res.json();
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!text) throw new Error('Gemini returned empty candidate text.');
-  return JSON.parse(text);
+  return JSON.parse(stripJsonFences(text));
 }
 
-async function callOpenAI({ systemPrompt, userPrompt, schema, schemaName }) {
-  const apiKey = process.env.OPENAI_API_KEY.trim();
-  const model = process.env.OPENAI_MODEL || 'gpt-4o-mini';
+async function callGroq({ systemPrompt, userPrompt, schema, modelOverride, apiKeyOverride }) {
+  const apiKey = (apiKeyOverride || process.env.GROQ_API_KEY || '').trim();
+  const model = modelOverride || process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+
+  const res = await fetch(`${GROQ_BASE_URL}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`
+    },
+    signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
+    body: JSON.stringify({
+      model,
+      temperature: 0,
+      ...(/gpt-oss/i.test(model) ? { reasoning_effort: 'low' } : {}),
+      messages: [
+        {
+          role: 'system',
+          content: `${systemPrompt}\nRespond only with a JSON object that matches this JSON Schema exactly:\n${JSON.stringify(schema)}`
+        },
+        { role: 'user', content: userPrompt }
+      ],
+      response_format: { type: 'json_object' }
+    })
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const err = new Error(`Groq HTTP ${res.status}: ${errText.slice(0, 200)}`);
+    err.httpStatus = res.status;
+    throw err;
+  }
+
+  const data = await res.json();
+  const text = data?.choices?.[0]?.message?.content;
+  if (!text) throw new Error('Groq returned empty content.');
+  return JSON.parse(stripJsonFences(text));
+}
+
+async function callOpenAI({ systemPrompt, userPrompt, schema, schemaName, modelOverride, apiKeyOverride }) {
+  const apiKey = (apiKeyOverride || process.env.OPENAI_API_KEY || '').trim();
+  const model = modelOverride || process.env.OPENAI_MODEL || 'gpt-4o-mini';
 
   const res = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',
@@ -133,13 +213,37 @@ async function callOpenAI({ systemPrompt, userPrompt, schema, schemaName }) {
   const data = await res.json();
   const text = data?.choices?.[0]?.message?.content;
   if (!text) throw new Error('OpenAI returned empty content.');
-  return JSON.parse(text);
+  return JSON.parse(stripJsonFences(text));
+}
+
+const PROVIDER_CALLS = {
+  gemini: callGemini,
+  groq: callGroq,
+  openai: callOpenAI
+};
+
+function overridesForProvider(provider, providerConfig) {
+  if (provider === 'gemini') {
+    return {
+      apiKeyOverride: cleanKey(providerConfig?.geminiApiKey) || undefined,
+      modelOverride: cleanKey(providerConfig?.geminiModel) || undefined
+    };
+  }
+  if (provider === 'groq') {
+    return {
+      apiKeyOverride: cleanKey(providerConfig?.groqApiKey) || undefined,
+      modelOverride: cleanKey(providerConfig?.groqModel) || undefined
+    };
+  }
+  return {
+    apiKeyOverride: cleanKey(providerConfig?.openaiApiKey) || undefined,
+    modelOverride: cleanKey(providerConfig?.openaiModel) || undefined
+  };
 }
 
 async function invokeStructuredWithRepair({ provider, systemPrompt, userPrompt, schema, validator, schemaName, providerConfig }) {
-  const callFn = provider === 'openai' ? callOpenAI : callGemini;
-  const customGeminiKey = providerConfig?.geminiApiKey?.trim() || undefined;
-  const customGeminiModel = providerConfig?.geminiModel?.trim() || undefined;
+  const callFn = PROVIDER_CALLS[provider] || callGemini;
+  const overrides = overridesForProvider(provider, providerConfig);
   let lastError = null;
   let schemaFailed = false;
 
@@ -155,7 +259,7 @@ async function invokeStructuredWithRepair({ provider, systemPrompt, userPrompt, 
         userPrompt: promptToSend,
         schema,
         schemaName,
-        ...(provider === 'gemini' ? { apiKeyOverride: customGeminiKey, modelOverride: customGeminiModel } : {})
+        ...overrides
       });
       if (validator(parsed)) {
         return { ok: true, data: parsed, provider, repaired: attempt === 1 };
@@ -165,10 +269,10 @@ async function invokeStructuredWithRepair({ provider, systemPrompt, userPrompt, 
     } catch (err) {
       schemaFailed = false;
       lastError = err.message;
-      // On transient 503/429 from Gemini, wait briefly and try fallback model if configured differently
+      // On transient 503/429 from Gemini, wait briefly and try the fast model if a different one is configured.
       if (provider === 'gemini' && (err.httpStatus === 503 || err.httpStatus === 429)) {
         await new Promise((r) => setTimeout(r, 700));
-        const configuredModel = customGeminiModel || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+        const configuredModel = overrides.modelOverride || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
         if (configuredModel !== 'gemini-2.5-flash') {
           try {
             const fallbackParsed = await callGemini({
@@ -176,13 +280,13 @@ async function invokeStructuredWithRepair({ provider, systemPrompt, userPrompt, 
               userPrompt,
               schema,
               modelOverride: 'gemini-2.5-flash',
-              apiKeyOverride: customGeminiKey
+              apiKeyOverride: overrides.apiKeyOverride
             });
             if (validator(fallbackParsed)) {
               return { ok: true, data: fallbackParsed, provider: 'gemini:gemini-2.5-flash', repaired: false };
             }
           } catch {
-            // Continue to normal retry/fallback
+            // Continue to the normal retry/fallback path.
           }
         }
       }
@@ -207,12 +311,12 @@ async function callWithFallback(params) {
 }
 
 export async function testGeminiConnection({ apiKey, model }) {
-  const cleanKey = typeof apiKey === 'string' ? apiKey.trim() : '';
-  if (!cleanKey || cleanKey.length < 10) {
+  const key = cleanKey(apiKey);
+  if (!key || key.length < 10) {
     return { ok: false, status: 400, error: 'Please enter a valid Gemini API key.' };
   }
-  const targetModel = (typeof model === 'string' && model.trim()) || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+  const targetModel = cleanKey(model) || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const url = `${GEMINI_BASE_URL}/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(key)}`;
 
   try {
     const res = await fetch(url, {
@@ -242,6 +346,7 @@ export async function testGeminiConnection({ apiKey, model }) {
 
     return {
       ok: true,
+      provider: 'gemini',
       model: targetModel,
       message: `Connection verified! Gemini (${targetModel}) is ready.`
     };
@@ -250,6 +355,155 @@ export async function testGeminiConnection({ apiKey, model }) {
       ok: false,
       status: 502,
       error: err?.name === 'TimeoutError' ? 'Connection timed out while reaching Gemini.' : 'Could not reach Gemini API.'
+    };
+  }
+}
+
+function isGroqReasoningModel(model) {
+  return /gpt-oss|qwen3|deepseek-r1|reasoning/i.test(String(model || ''));
+}
+
+async function readGroqError(res) {
+  const raw = await res.text().catch(() => '');
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed?.error?.message || parsed?.message || `Groq returned HTTP ${res.status}`;
+  } catch {
+    return raw.trim().slice(0, 200) || `Groq returned HTTP ${res.status}`;
+  }
+}
+
+export async function testGroqConnection({ apiKey, model }) {
+  const key = cleanKey(apiKey);
+  if (!key || key.length < 10) {
+    return { ok: false, status: 400, error: 'Please enter a valid Groq API key.' };
+  }
+  const targetModel = cleanKey(model) || process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+  const reasoningModel = isGroqReasoningModel(targetModel);
+  const supportsReasoningEffort = /gpt-oss/i.test(targetModel);
+
+  try {
+    const res = await fetch(`${GROQ_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`
+      },
+      signal: AbortSignal.timeout(12000),
+      body: JSON.stringify({
+        model: targetModel,
+        temperature: 0,
+        // Reasoning models spend part of the budget on hidden reasoning tokens,
+        // so a very small cap can legitimately return empty content.
+        max_completion_tokens: reasoningModel ? 256 : 16,
+        ...(supportsReasoningEffort ? { reasoning_effort: 'low' } : {}),
+        messages: [{ role: 'user', content: 'Reply with OK' }]
+      })
+    });
+
+    if (!res.ok) {
+      const apiMsg = await readGroqError(res);
+      return {
+        ok: false,
+        status: res.status === 400 || res.status === 401 || res.status === 403 ? 400 : 502,
+        error: apiMsg
+      };
+    }
+
+    const data = await res.json();
+    // A 200 response with at least one choice proves the key and model are valid.
+    // Reasoning models may return empty visible content when the budget is spent
+    // on reasoning, so content length is not a reliable health check.
+    if (!Array.isArray(data?.choices) || data.choices.length === 0) {
+      const apiMsg = data?.error?.message || 'Groq accepted the request but returned no choices.';
+      return { ok: false, status: 502, error: apiMsg };
+    }
+
+    return {
+      ok: true,
+      provider: 'groq',
+      model: targetModel,
+      message: `Connection verified! Groq (${targetModel}) is ready.`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      error: err?.name === 'TimeoutError' ? 'Connection timed out while reaching Groq.' : 'Could not reach Groq API.'
+    };
+  }
+}
+
+export async function testProviderConnection({ provider, apiKey, model }) {
+  const selected = normalizeProvider(provider) || 'gemini';
+  if (selected === 'groq') return testGroqConnection({ apiKey, model });
+  return testGeminiConnection({ apiKey, model });
+}
+
+function isGroqChatModel(id) {
+  const value = String(id || '').toLowerCase();
+  if (!value) return false;
+  return !/(whisper|tts|guard|embed|moderation)/.test(value);
+}
+
+export async function listProviderModels({ provider, apiKey }) {
+  const selected = normalizeProvider(provider) || 'gemini';
+  const key = cleanKey(apiKey);
+  if (!key || key.length < 10) {
+    return { ok: false, status: 400, error: `Please enter a valid ${selected === 'groq' ? 'Groq' : 'Gemini'} API key first.` };
+  }
+
+  try {
+    if (selected === 'groq') {
+      const res = await fetch(`${GROQ_BASE_URL}/models`, {
+        headers: { Authorization: `Bearer ${key}` },
+        signal: AbortSignal.timeout(12000)
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        const apiMsg = errBody?.error?.message || `Groq returned HTTP ${res.status}`;
+        return { ok: false, status: res.status === 400 || res.status === 401 || res.status === 403 ? 400 : 502, error: apiMsg };
+      }
+      const data = await res.json();
+      const models = (Array.isArray(data?.data) ? data.data : [])
+        .map((entry) => String(entry?.id || '').trim())
+        .filter((id) => id && isGroqChatModel(id))
+        .sort((a, b) => a.localeCompare(b))
+        .map((id) => ({ id, label: id }));
+      return { ok: true, provider: 'groq', models };
+    }
+
+    const res = await fetch(`${GEMINI_BASE_URL}/models?key=${encodeURIComponent(key)}&pageSize=1000`, {
+      signal: AbortSignal.timeout(12000)
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => null);
+      const apiMsg = errBody?.error?.message || `Gemini returned HTTP ${res.status}`;
+      return { ok: false, status: res.status === 400 || res.status === 401 || res.status === 403 ? 400 : 502, error: apiMsg };
+    }
+    const data = await res.json();
+    const models = (Array.isArray(data?.models) ? data.models : [])
+      .filter((entry) =>
+        Array.isArray(entry?.supportedGenerationMethods)
+          ? entry.supportedGenerationMethods.includes('generateContent')
+          : true
+      )
+      .map((entry) => {
+        const id = String(entry?.name || '').replace(/^models\//, '').trim();
+        const label = String(entry?.displayName || id).trim();
+        return id ? { id, label } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.id.localeCompare(b.id));
+    return { ok: true, provider: 'gemini', models };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      error:
+        err?.name === 'TimeoutError'
+          ? `Connection timed out while listing ${selected === 'groq' ? 'Groq' : 'Gemini'} models.`
+          : `Could not reach ${selected === 'groq' ? 'Groq' : 'Gemini'} API.`
     };
   }
 }

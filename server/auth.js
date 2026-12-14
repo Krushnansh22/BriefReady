@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { findUserByEmail, findUserById, createUser } from './db.js';
+import { ACCOUNT_ROLES, EMAIL_REGEX, isRealName } from '../shared/authRules.js';
 
 const configuredSecret = process.env.JWT_SECRET?.trim();
 if (!configuredSecret && process.env.NODE_ENV === 'production') {
@@ -25,41 +26,64 @@ function signToken(user) {
   );
 }
 
-export function requireAuth(req, res, next) {
+function tokenFromRequest(req) {
   const header = req.headers.authorization || '';
-  const token = /^Bearer\s+(.+)$/i.exec(header)?.[1]?.trim() || '';
+  return /^Bearer\s+(.+)$/i.exec(header)?.[1]?.trim() || '';
+}
+
+function verifyToken(token) {
+  const payload = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
+  return {
+    id: payload.sub,
+    email: payload.email,
+    role: payload.role || 'client',
+    name: payload.name
+  };
+}
+
+export function requireAuth(req, res, next) {
+  const token = tokenFromRequest(req);
   if (!token) {
     return res.status(401).json({ error: 'Authentication required. Please sign in.' });
   }
   try {
-    const payload = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
-    req.user = {
-      id: payload.sub,
-      email: payload.email,
-      role: payload.role || 'user',
-      name: payload.name
-    };
+    req.user = verifyToken(token);
     return next();
   } catch {
     return res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
   }
 }
 
-export async function handleRegister(req, res) {
-  const { name, email, password } = req.body || {};
-  if (!name || typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 80) {
-    return res.status(400).json({ error: 'Name must be between 2 and 80 characters.' });
+/**
+ * Attach `req.user` when a valid bearer token is present, but never reject the
+ * request. Used by public share links so signed-in viewers can be recorded.
+ */
+export function optionalAuth(req, _res, next) {
+  const token = tokenFromRequest(req);
+  if (token) {
+    try {
+      req.user = verifyToken(token);
+    } catch {
+      req.user = null;
+    }
   }
-  if (
-    !email ||
-    typeof email !== 'string' ||
-    email.trim().length > 160 ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
-  ) {
+  return next();
+}
+
+export async function handleRegister(req, res) {
+  const { name, email, password, role } = req.body || {};
+  if (!isRealName(name)) {
+    return res.status(400).json({ error: 'Enter your full real name (2–80 letters).' });
+  }
+  if (!EMAIL_REGEX.test(String(email || '').trim())) {
     return res.status(400).json({ error: 'Please enter a valid email address.' });
   }
   if (!password || typeof password !== 'string' || password.length < 6) {
     return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  }
+  const requestedRole = role === undefined || role === '' ? 'client' : String(role).toLowerCase();
+  if (!ACCOUNT_ROLES.includes(requestedRole)) {
+    return res.status(400).json({ error: 'Choose either the Client or Developer role.' });
   }
 
   const normalizedEmail = email.trim().toLowerCase();
@@ -69,22 +93,29 @@ export async function handleRegister(req, res) {
   }
 
   const passwordHash = await bcrypt.hash(password, 10);
-  const user = await createUser({ name: name.trim(), email: normalizedEmail, passwordHash, role: 'user' });
+  const user = await createUser({
+    name: name.trim().replace(/\s+/g, ' '),
+    email: normalizedEmail,
+    passwordHash,
+    role: requestedRole
+  });
   const token = signToken(user);
 
   return res.status(201).json({ token, user });
 }
 
 export async function handleLogin(req, res) {
-  const { email, password } = req.body || {};
+  const { email, password, role } = req.body || {};
   if (
     typeof email !== 'string' ||
-    email.trim().length > 160 ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
+    !EMAIL_REGEX.test(email.trim()) ||
     typeof password !== 'string' ||
     !password
   ) {
     return res.status(400).json({ error: 'A valid email and password are required.' });
+  }
+  if (role !== undefined && role !== '' && !ACCOUNT_ROLES.includes(String(role).toLowerCase())) {
+    return res.status(400).json({ error: 'Choose either the Client or Developer role.' });
   }
 
   const user = await findUserByEmail(email.trim().toLowerCase());
@@ -97,11 +128,22 @@ export async function handleLogin(req, res) {
     return res.status(401).json({ error: 'Invalid email or password.' });
   }
 
+  const requestedRole = role ? String(role).toLowerCase() : '';
+  if (
+    requestedRole &&
+    ACCOUNT_ROLES.includes(user.role) &&
+    user.role !== requestedRole
+  ) {
+    return res.status(403).json({
+      error: `This account is registered as a ${user.role}. Please sign in with the matching role.`
+    });
+  }
+
   const safeUser = {
     _id: String(user._id),
     name: user.name,
     email: user.email,
-    role: user.role || 'user'
+    role: user.role || 'client'
   };
   const token = signToken(safeUser);
   return res.json({ token, user: safeUser });
@@ -112,5 +154,12 @@ export async function handleMe(req, res) {
   if (!user) {
     return res.status(404).json({ error: 'User account not found.' });
   }
-  return res.json({ user: { _id: String(user._id), name: user.name, email: user.email, role: user.role } });
+  return res.json({
+    user: {
+      _id: String(user._id),
+      name: user.name,
+      email: user.email,
+      role: user.role || 'client'
+    }
+  });
 }

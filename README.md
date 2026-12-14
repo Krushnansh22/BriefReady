@@ -99,15 +99,21 @@ These invariants are enforced by deterministic code, not by prompt wording:
 - **Copy-ready output** — clean Markdown/plain text for the brief, checklist, and client questions, with a selectable fallback if clipboard access is denied.
 - **Privacy controls** — analyses stay in the active browser tab until a signed-in user keeps them: autosave (on by default, toggleable) stores the workspace in that user's own history, and saved briefs are user-scoped in MongoDB.
 - **Graceful degradation** — if AI providers fail, the app falls back to a deterministic rules-only mode and clearly says so.
-- **Accounts and saved briefs** — JWT sign-in, user-scoped saved briefs, and optional per-request Gemini keys.
+- **Accounts and saved briefs** — JWT sign-in, user-scoped saved briefs, optional per-request Gemini or Groq keys, and Client or Developer account roles chosen at registration and sign-in.
+- **Real identity and standard email checks** — registration requires a real name and a standard email address; sign-in can optionally enforce the account's role.
+- **Strict session isolation** — signing out clears resume hints, tab drafts, workspace autosave flags, and opt-in drafts so one account never inherits another's workspace.
 - **Chat-style workspace history** — every analysis is autosaved as one live draft revision; a searchable history drawer and the Projects page group work by recency, show open/confirmed counts, and resume any past project exactly where it left off.
 - **Project management** — each brief becomes a project with a name, type (Website, Mobile App, UI/UX Design, API/Backend, AI/ML, General), status, tags, and a readable version tag; rename, re-type, tag, archive, or delete from one consistent menu.
 - **Per-project version control** — save the current state as a named version, rename or annotate it, pin it, restore it as a new revision, and delete guarded non-current revisions while deterministic diffs keep the audit trail intact.
 - **Search and filters** — find projects by name, request text, tag, project type, status, or version; search sits above the resume card so the library stays fast to scan.
 - **Voice-enabled guidance** — hands-free read-back of open work, dictated field updates, and spoken question walkthroughs; a 7-second no-speech or post-speech silence window stops listening once, delivers the transcript once, logs every change to the Assumption Ledger, and never grants client authority.
 - **Transparent client sharing** — a revocable `/share/:token` status page with QR handoff, verified client quotes, team decisions, remaining questions, and a version diff. Links expose only sanitized client-facing fields.
+- **Shared access list** — signed-in people who open a share link are recorded with name, email, and role; owners can also grant or revoke access directly by registered email.
+- **Developer view and feedback** — a dedicated `/project/:id/developer` view for owners and shared reviewers, with text or voice-transcribed change suggestions and owner-side acknowledge/resolve controls.
+- **Workspace preferences** — project parameters (deadline, budget, definition of done) and workspace settings (allow suggestions, allow voice feedback, default view) are editable from a tabbed settings dialog.
+- **Formal project reports** — black-and-white Times New Roman PDF, DOCX, and Markdown output with a first-page BriefReady header block and seven descriptive sections covering overview, scope, deliverables, technical context, team decisions, open questions, and document control.
 - **Live guided questioning** — answering a question suppresses and re-ranks the remaining list immediately; budget questions offer Indian-rupee ranges with a custom amount, and pasted client follow-ups are re-checked only against the new text.
-- **Version history and exports** — each save creates a new revision with a deterministic diff; the brief, checklist, question sheet, and ledger export as PDF, DOCX, or Markdown entirely in the browser.
+- **Version history and exports** — each save creates a new revision with a deterministic diff; the brief, checklist, question sheet, and ledger export as formal PDF, DOCX, or Markdown entirely in the browser.
 - **Refresh resilience** — an in-progress analysis is restored from `sessionStorage` for the active tab without ever writing the request to the server.
 - **Responsive workspace** — a two-pane desktop review view and a segmented mobile view.
 
@@ -122,12 +128,12 @@ Express API (server/index.js)
    ├─ inputGuard ......... rate limit · length · control characters · SHA-256 hash
    │
    ├─ pipeline.js
-   │    ├─ Call 1 ....... context + candidate extraction        (Gemini / OpenAI)
+   │    ├─ Call 1 ....... context + candidate extraction        (Gemini / Groq / OpenAI)
    │    ├─ EGRV ......... L0 span → L1 polarity → L2 semantic → L3 grounding
    │    │                  (L2 is a second, isolated model call)
    │    ├─ rule table ... four-state classification + reason codes
    │    ├─ CAMRD ........ missing-requirement detection
-   │    ├─ Call 3 ....... optional rephrasing of gap questions   (Gemini / OpenAI)
+   │    ├─ Call 3 ....... optional rephrasing of gap questions   (Gemini / Groq / OpenAI)
    │    ├─ ICQP ......... scoring, dedupe, suppression, ranking
    │    └─ compiler ..... brief + deliverables checklist + Markdown
    │
@@ -166,8 +172,8 @@ L2 is never shown the original request, only the verified quotation — so it ca
 | Backend | Node.js, Express 4 | Single deployable service that keeps API keys server-side. |
 | Auth & persistence | JWT (`jsonwebtoken`), `bcryptjs`, MongoDB via Mongoose | User-scoped sessions and opt-in saved briefs, with an in-memory fallback for development. |
 | Validation | Ajv + JSON Schema | Strict validation at both the AI boundary and the HTTP boundary. |
-| AI providers | Google Gemini and/or OpenAI | JSON-schema structured output at `temperature: 0`, no tools, no browsing. |
-| Exports | `jspdf` + `jspdf-autotable`, `docx`, `diff` | Deterministic client-side PDF and Word packages plus word-level revision diffs. |
+| AI providers | Google Gemini, Groq, and/or OpenAI | JSON-schema structured output at `temperature: 0`, no tools, no browsing. |
+| Exports | `jspdf`, `docx`, `diff` | Deterministic client-side black-and-white PDF and Word reports plus word-level revision diffs. |
 | Testing | Vitest, Supertest, Testing Library, jsdom | Unit, invariant, pipeline, API, auth, voice-intent, diff, share, and UI tests. |
 
 ## Project structure
@@ -181,18 +187,19 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │       ├── main.jsx
 │       ├── App.jsx             Router shell and protected routes
 │       ├── components/         Navbar, Footer, modals, 3D hero scene,
-│       │                       project header/settings, voice walkthrough bar,
-│       │                       share/version/follow-up/history drawers
-│       ├── context/            AuthContext (JWT session state)
+│       │                       project header/settings, developer feedback,
+│       │                       voice walkthrough bar, share/version/follow-up/history drawers
+│       ├── context/            AuthContext (JWT session state and roles)
 │       ├── hooks/              useVoiceBrief (STT, TTS, MediaRecorder fallback)
-│       ├── pages/              Home, Features, How It Works, Workspace,
-│       │                       Projects, Shared Status, Sign In, Register
+│       ├── pages/              Home, Documentation, How It Works, Workspace,
+│       │                       Projects, Developer View, Shared Status, Sign In, Register
 │       ├── utils/
 │       │   ├── briefHelpers.js Client-side brief compiler and copy formatters
 │       │   ├── budget.js       INR budget ranges and custom-amount formatting
 │       │   ├── historyGroups.js Deterministic recency buckets and timestamps
 │       │   ├── voiceSession.js Framework-free silence/no-speech session tracker
-│       │   └── exportBrief.js  PDF, DOCX, and Markdown export pipeline
+│       │   ├── reportContent.js Shared descriptive report model and prose
+│       │   └── exportBrief.js  Black-and-white PDF and DOCX rendering
 │       └── styles/
 │           └── neoBrutalism.css
 │
@@ -201,7 +208,7 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │   ├── inputGuard.js           Validation, rate limiting, hashing, input freeze
 │   ├── pipeline.js             15-step orchestration
 │   ├── recheckEngine.js        Incremental follow-up re-check over new reply text
-│   ├── aiProvider.js           Gemini/OpenAI adapters, repair, retry, fallback
+│   ├── aiProvider.js           Gemini/Groq/OpenAI adapters, repair, retry, fallback
 │   ├── rulesFallbackExtractor.js Degraded-mode sentence extractor
 │   ├── verification/
 │   │   └── egrv.js             L0/L1/L3 checks, ambiguity detection, rule table
@@ -218,7 +225,8 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │   ├── schemas.js              Ajv schemas for every AI call and API input
 │   ├── briefState.js           Four-state recomputation, snapshots, share payloads
 │   ├── briefDiff.js            Deterministic structured + word-level version diffing
-│   ├── projectMeta.js          Project type/status/tag and version-tag helpers
+│   ├── projectMeta.js          Project type/status/tag, title, and version-tag helpers
+│   ├── authRules.js            Role, real-name, and email validation rules
 │   ├── voiceIntentParser.js    Offline command parsing and spoken status summaries
 │   ├── domainTemplates.js      Versioned domain checklists and ICQP weights
 │   ├── reasonCodes.js          Status, category, domain, and reason enums
@@ -233,6 +241,7 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │   ├── history.test.js
 │   ├── camrd_icqp.test.js
 │   ├── projects_versions.test.js
+│   ├── access_feedback_roles.test.js
 │   └── voice_version_share.test.js
 │
 ├── docs/                       Extended documentation
@@ -242,7 +251,7 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │
 ├── .env.example
 ├── CHANGELOG.md                One-line summary of every shipped feature and fix
-├── IMPLEMENTATION.md           Delivered project, version, UI, and voice plan
+├── IMPLEMENTATION_PLAN.md       Feature update implementation blueprint
 ├── package.json
 ├── server.js                   Vercel entry point (exports the Express app)
 ├── vercel.json                 Vercel build, function, and SPA rewrite config
@@ -257,7 +266,7 @@ L2 is never shown the original request, only the verified quotation — so it ca
 
 - **Node.js 18 or newer** (Node 20+ recommended; developed on Node 22)
 - **npm 9 or newer**
-- Optional: a **Gemini** and/or **OpenAI** API key for AI-verified mode
+- Optional: a **Gemini**, **Groq**, and/or **OpenAI** API key for AI-verified mode
 
 > No API key? Continue anyway. BriefReady runs in **degraded rules-only mode**: the full UI, gap detection, prioritisation, brief, and checklist all work, but nothing is marked `Confirmed`. That behaviour is intentional and is exercised by the test suite.
 
@@ -290,6 +299,9 @@ JWT_SECRET=replace-with-a-long-random-secret
 PRIMARY_PROVIDER=gemini
 GEMINI_API_KEY=your-gemini-key-here
 GEMINI_MODEL=gemini-2.5-flash
+# Optional second provider
+GROQ_API_KEY=
+GROQ_MODEL=llama-3.3-70b-versatile
 
 # MongoDB Atlas — Connect -> Drivers -> Node.js
 MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/briefready?retryWrites=true&w=majority
@@ -346,9 +358,11 @@ Set the required production variables (`JWT_SECRET` and `MONGODB_URI`); other va
 | `VITE_PORT` | `3000` (or `3001` when API uses `3000`) | Vite UI port; must differ from the API port. |
 | `NODE_ENV` | — | Informational environment label. |
 | `JWT_SECRET` | random per process in development | Secret used to sign sessions; set a stable long random value to preserve sessions across restarts and always set it in production. |
-| `PRIMARY_PROVIDER` | `gemini` | `gemini` or `openai`. Determines provider order; the other configured provider becomes the fallback. |
+| `PRIMARY_PROVIDER` | `gemini` | `gemini` or `groq`. Determines provider order; the other configured provider becomes the fallback. |
 | `GEMINI_API_KEY` | — | Enables the Gemini adapter. |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model ID. Must support JSON-schema structured output. |
+| `GROQ_API_KEY` | — | Enables the Groq adapter. |
+| `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq model ID. Must support JSON object output. |
 | `OPENAI_API_KEY` | — | Enables the OpenAI adapter. |
 | `OPENAI_MODEL` | `gpt-4o-mini` | OpenAI model ID. Must support JSON-schema structured output. |
 | `MAX_REQUEST_CHARS` | `25000` | Maximum accepted request length. |
@@ -360,7 +374,7 @@ Set the required production variables (`JWT_SECRET` and `MONGODB_URI`); other va
 
 > **Note:** the API input schema in `shared/schemas.js` also declares a 25,000-character maximum. If you raise `MAX_REQUEST_CHARS`, update that schema too.
 
-At least one provider key enables **AI-verified mode**. With both keys set, the non-primary provider is used automatically if the primary fails.
+At least one provider key enables **AI-verified mode**. With multiple provider keys set, the other configured providers are used automatically if the selected one fails.
 
 ## Available scripts
 
@@ -383,7 +397,9 @@ At least one provider key enables **AI-verified mode**. With both keys set, the 
 | `GET` | `/api/auth/me` | Returns the signed-in user. Requires a Bearer JWT. |
 | `GET` | `/api/example` | Returns the sample request. Requires a Bearer JWT. |
 | `POST` | `/api/analyze` | Runs analysis. Requires a Bearer JWT. |
-| `POST` | `/api/settings/test-gemini` | Tests a user-supplied Gemini API key/model. Requires a Bearer JWT. |
+| `POST` | `/api/settings/models` | Lists every model a supplied Gemini or Groq key can access. Requires a Bearer JWT. |
+| `POST` | `/api/settings/test-provider` | Tests a user-supplied Gemini or Groq API key/model. Requires a Bearer JWT. |
+| `POST` | `/api/settings/test-gemini` | Legacy Gemini-only key test. Requires a Bearer JWT. |
 | `GET`, `POST` | `/api/briefs` | List up to 50 owner-scoped project summaries (newest first) or create a versioned project. Supports `q`, `type`, `status`, `shared`, `sort`, and `limit`. Requires a Bearer JWT. |
 | `GET`, `PUT` | `/api/briefs/:id` | Restore or update a saved project revision (owner-scoped); `autosave: true` refreshes the live draft. Requires a Bearer JWT. |
 | `PATCH` | `/api/briefs/:id/meta` | Rename a project or change its type, status, tags, or archive state. Requires a Bearer JWT. |
@@ -408,7 +424,7 @@ curl -X POST http://localhost:3001/api/analyze \
 
 The response contains the four-state items, conflicts, missing essentials, ranked questions, the compiled brief, the deliverables checklist, Markdown export, and stage timings. See **[docs/API.md](docs/API.md)** for the full request/response reference and error codes.
 
-`POST /api/analyze` also accepts optional `X-Gemini-API-Key` and `X-Gemini-Model` headers to use a user-supplied Gemini key for that request.
+`POST /api/analyze` and `/api/analyze/recheck` also accept `X-AI-Provider`, `X-AI-Model`, and the matching `X-Gemini-API-Key` or `X-Groq-API-Key` headers to use a user-supplied provider key for that request.
 
 ## Privacy, security, and trust boundaries
 
@@ -466,7 +482,7 @@ Tests do not call external AI providers; pipeline tests use `forceDegraded: true
 - Optional multi-language cue lexicons.
 - Streaming stage updates instead of timed loading labels.
 - Shared (Redis) rate limiting for multi-instance deployment.
-- Pluggable provider adapters beyond Gemini and OpenAI.
+- Pluggable provider adapters beyond Gemini, Groq, and OpenAI.
 - Accessibility audit to WCAG 2.2 AA with automated checks in CI.
 
 ## Deploy on Vercel

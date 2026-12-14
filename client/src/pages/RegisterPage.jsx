@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { UserPlus, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { UserPlus, ArrowRight, CheckCircle2, Briefcase, Code2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
+import { ACCOUNT_ROLES, ACCOUNT_ROLE_LABELS, EMAIL_REGEX, isRealName } from '../../../shared/authRules.js';
+
+const ROLE_ICONS = { client: Briefcase, developer: Code2 };
 
 export default function RegisterPage() {
   const { register, currentUser } = useAuth();
@@ -13,19 +16,28 @@ export default function RegisterPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [role, setRole] = useState('client');
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   async function handleSubmit(e) {
     e.preventDefault();
     setError(null);
+    if (!isRealName(name)) {
+      setError('Enter your full real name (2–80 letters).');
+      return;
+    }
+    if (!EMAIL_REGEX.test(email.trim())) {
+      setError('Enter a valid email address, e.g. priya@agency.com.');
+      return;
+    }
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
       return;
     }
     setSubmitting(true);
     try {
-      await register({ name, email, password });
+      await register({ name: name.trim(), email: email.trim().toLowerCase(), password, role });
       navigate(redirectTo, { replace: true });
     } catch (err) {
       setError(err.message || 'Registration failed.');
@@ -70,18 +82,44 @@ export default function RegisterPage() {
                 <span className="br-mono-tag">FREE</span>
               </div>
 
-              <label className="br-field-label" htmlFor="reg-name">Name</label>
+              <label className="br-field-label" htmlFor="reg-name">Full Name (Real Name)</label>
               <input
                 id="reg-name"
                 type="text"
                 className="br-input"
-                placeholder="Your name"
+                placeholder="e.g. Priya Sharma"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 required
                 minLength={2}
+                maxLength={80}
                 autoComplete="name"
               />
+
+              <span className="br-field-label">Account Role</span>
+              <div className="br-role-grid" role="radiogroup" aria-label="Account role">
+                {ACCOUNT_ROLES.map((value) => {
+                  const Icon = ROLE_ICONS[value];
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={role === value}
+                      className={`br-role-card ${role === value ? 'is-selected' : ''}`}
+                      onClick={() => setRole(value)}
+                    >
+                      <Icon size={16} />
+                      <strong>{ACCOUNT_ROLE_LABELS[value]}</strong>
+                      <span>
+                        {value === 'client'
+                          ? 'Own projects, share links, and feedback'
+                          : 'Review shared projects and suggest changes'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
 
               <label className="br-field-label" htmlFor="reg-email">Email</label>
               <input

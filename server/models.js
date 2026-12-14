@@ -5,9 +5,37 @@ const UserSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true, maxlength: 80 },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 160 },
     passwordHash: { type: String, required: true },
-    role: { type: String, enum: ['user', 'admin'], default: 'user' }
+    role: { type: String, enum: ['client', 'developer', 'user', 'admin'], default: 'client' }
   },
   { timestamps: true }
+);
+
+const SharedAccessSchema = new mongoose.Schema(
+  {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    name: { type: String, required: true, trim: true },
+    email: { type: String, required: true, lowercase: true, trim: true },
+    role: { type: String, enum: ['client', 'developer', 'user', 'admin'], required: true },
+    grantedAt: { type: String, required: true },
+    grantedVia: { type: String, enum: ['share_link', 'direct'], default: 'share_link' }
+  },
+  { _id: false }
+);
+
+const DeveloperFeedbackSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true },
+    authorId: { type: String, required: true },
+    authorName: { type: String, required: true },
+    authorRole: { type: String, default: 'developer' },
+    targetSection: { type: String, default: 'general' },
+    targetItemId: { type: String, default: '' },
+    comment: { type: String, required: true },
+    source: { type: String, enum: ['text', 'voice'], default: 'text' },
+    status: { type: String, enum: ['open', 'acknowledged', 'resolved'], default: 'open' },
+    createdAt: { type: String, required: true }
+  },
+  { _id: false }
 );
 
 const LedgerEntrySchema = new mongoose.Schema(
@@ -27,6 +55,7 @@ const BriefRecordSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     projectTitle: { type: String, required: true, trim: true, maxlength: 200 },
+    publicId: { type: String, index: { unique: true, sparse: true }, trim: true, maxlength: 24 },
     projectType: {
       type: String,
       enum: ['website', 'mobile_app', 'ui_ux_design', 'api_backend', 'ai_ml', 'general'],
@@ -65,7 +94,10 @@ const BriefRecordSchema = new mongoose.Schema(
     // No default: sparse unique indexes treat explicit nulls as duplicate keys.
     shareToken: { type: String, index: { unique: true, sparse: true } },
     shareEnabled: { type: Boolean, default: false },
-    shareUpdatedAt: { type: String, default: null }
+    shareUpdatedAt: { type: String, default: null },
+    sharedWith: { type: [SharedAccessSchema], default: [] },
+    workspaceSettings: { type: mongoose.Schema.Types.Mixed, default: {} },
+    developerFeedback: { type: [DeveloperFeedbackSchema], default: [] }
   },
   { timestamps: true }
 );

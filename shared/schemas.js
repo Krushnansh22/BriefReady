@@ -219,7 +219,49 @@ export const BriefMetaUpdateSchema = {
       maxItems: 8,
       items: { type: 'string', minLength: 1, maxLength: 32 }
     },
-    archived: { type: 'boolean' }
+    archived: { type: 'boolean' },
+    targetDeadline: { type: 'string', maxLength: 160 },
+    budget: { type: 'string', maxLength: 160 },
+    definitionOfDone: { type: 'string', maxLength: 300 },
+    workspaceSettings: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        allowDeveloperSuggestions: { type: 'boolean' },
+        allowVoiceFeedback: { type: 'boolean' },
+        defaultView: { type: 'string', enum: ['workspace', 'developer'] }
+      }
+    }
+  }
+};
+
+export const DeveloperFeedbackCreateSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['comment'],
+  properties: {
+    targetSection: { type: 'string', maxLength: 80 },
+    targetItemId: { type: 'string', maxLength: 120 },
+    comment: { type: 'string', minLength: 1, maxLength: 2000 },
+    source: { type: 'string', enum: ['text', 'voice'] }
+  }
+};
+
+export const DeveloperFeedbackStatusSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['status'],
+  properties: {
+    status: { type: 'string', enum: ['open', 'acknowledged', 'resolved'] }
+  }
+};
+
+export const AccessGrantSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['email'],
+  properties: {
+    email: { type: 'string', minLength: 3, maxLength: 160 }
   }
 };
 
@@ -276,6 +318,9 @@ export const validateAnalysisInput = ajv.compile(AnalysisInputSchema);
 export const validateAnalysisRecheck = ajv.compile(AnalysisRecheckSchema);
 export const validateBriefUpdate = ajv.compile(BriefUpdateSchema);
 export const validateBriefMetaUpdate = ajv.compile(BriefMetaUpdateSchema);
+export const validateDeveloperFeedbackCreate = ajv.compile(DeveloperFeedbackCreateSchema);
+export const validateDeveloperFeedbackStatus = ajv.compile(DeveloperFeedbackStatusSchema);
+export const validateAccessGrant = ajv.compile(AccessGrantSchema);
 export const validateVersionCreate = ajv.compile(VersionCreateSchema);
 export const validateVersionUpdate = ajv.compile(VersionUpdateSchema);
 export const validateVersionRestore = ajv.compile(VersionRestoreSchema);

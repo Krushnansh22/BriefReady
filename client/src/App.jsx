@@ -8,8 +8,9 @@ import Footer from './components/Footer.jsx';
 const HomePage = lazy(() => import('./pages/HomePage.jsx'));
 const WorkspacePage = lazy(() => import('./pages/WorkspacePage.jsx'));
 const HowItWorksPage = lazy(() => import('./pages/HowItWorksPage.jsx'));
-const FeaturesPage = lazy(() => import('./pages/FeaturesPage.jsx'));
+const DocumentationPage = lazy(() => import('./pages/DocumentationPage.jsx'));
 const SavedBriefsPage = lazy(() => import('./pages/SavedBriefsPage.jsx'));
+const DeveloperViewPage = lazy(() => import('./pages/DeveloperViewPage.jsx'));
 const SharedStatusPage = lazy(() => import('./pages/SharedStatusPage.jsx'));
 const SignInPage = lazy(() => import('./pages/SignInPage.jsx'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage.jsx'));
@@ -69,12 +70,21 @@ export default function App() {
                   }
                 />
                 <Route path="/how-it-works" element={<HowItWorksPage />} />
-                <Route path="/features" element={<FeaturesPage />} />
+                <Route path="/docs" element={<DocumentationPage />} />
+                <Route path="/features" element={<Navigate to="/docs" replace />} />
                 <Route
                   path="/briefs"
                   element={
                     <ProtectedRoute>
                       <SavedBriefsPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/project/:id/developer"
+                  element={
+                    <ProtectedRoute>
+                      <DeveloperViewPage />
                     </ProtectedRoute>
                   }
                 />

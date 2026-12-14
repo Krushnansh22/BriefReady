@@ -57,8 +57,7 @@ const OUTCOMES = [
 const TRUST = [
   { icon: ShieldCheck, label: 'No invented scope' },
   { icon: History, label: 'Versioned history' },
-  { icon: Share2, label: 'Safe client sharing' },
-  { icon: IndianRupee, label: 'Budgets in INR' }
+  { icon: Share2, label: 'Safe client sharing' }
 ];
 
 export default function HomePage() {

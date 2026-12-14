@@ -131,7 +131,7 @@ export default function SharedBriefView({ payload, onQuoteClick, onExport }) {
                   <span className="br-badge br-badge-confirmed">
                     <CheckCircle2 size={13} /> Confirmed
                   </span>
-                  <span className="br-badge br-badge-mono">{item.id}</span>
+                  <span className="br-badge br-badge-mono">Verified</span>
                 </div>
                 <p className="br-req-desc">{item.description}</p>
                 {item.evidence?.quote && (
@@ -163,7 +163,7 @@ export default function SharedBriefView({ payload, onQuoteClick, onExport }) {
                   <span className="br-badge br-badge-user">
                     <UserCheck size={13} /> Team decision
                   </span>
-                  <span className="br-badge br-badge-mono">{item.id}</span>
+                  <span className="br-badge br-badge-user">Decided</span>
                 </div>
                 <p className="br-req-desc">{item.description}</p>
                 {item.reasonText && <div className="br-reason-line">{item.reasonText}</div>}
@@ -205,7 +205,7 @@ export default function SharedBriefView({ payload, onQuoteClick, onExport }) {
                 <span className="br-badge br-badge-unclear">
                   <HelpCircle size={13} /> Unclear
                 </span>
-                <span className="br-badge br-badge-mono">{item.id}</span>
+                <span className="br-badge br-badge-unclear">Needs clarification</span>
               </div>
               <p className="br-req-desc">{item.description}</p>
               {item.reasonText && <div className="br-reason-line">{item.reasonText}</div>}
@@ -217,7 +217,7 @@ export default function SharedBriefView({ payload, onQuoteClick, onExport }) {
                 <span className="br-badge br-badge-missing">
                   <CircleDashed size={13} /> Not stated by client
                 </span>
-                <span className="br-badge br-badge-mono">{gap.fieldId || gap.id}</span>
+                <span className="br-badge br-badge-mono">{gap.domain || 'Open decision'}</span>
               </div>
               <p className="br-req-desc">{gap.label}</p>
               {gap.whyItMatters && <div className="br-reason-line">{gap.whyItMatters}</div>}

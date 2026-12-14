@@ -30,6 +30,7 @@ function summarize(brief) {
   const meta = deriveProjectSummary(brief);
   return {
     ...brief,
+    publicId: meta.publicId,
     projectType: meta.projectType,
     projectTypeLabel: meta.projectTypeLabel,
     projectStatus: meta.projectStatus,
@@ -144,6 +145,10 @@ export default function SavedBriefsPage() {
                 projectStatus: record.projectStatus || brief.projectStatus,
                 archived: record.archived ?? brief.archived,
                 tags: record.tags ?? brief.tags,
+                targetDeadline: record.targetDeadline ?? brief.targetDeadline,
+                budget: record.budget ?? brief.budget,
+                definitionOfDone: record.definitionOfDone ?? brief.definitionOfDone,
+                workspaceSettings: record.workspaceSettings ?? brief.workspaceSettings,
                 updatedAt: record.updatedAt || brief.updatedAt
               })
             : brief
@@ -159,6 +164,10 @@ export default function SavedBriefsPage() {
 
   async function handleLoadIntoWorkspace(brief) {
     if (!authToken || openingId) return;
+    if (!brief.isOwner && currentUser?.role === 'developer') {
+      navigate(`/project/${encodeURIComponent(brief._id)}/developer`);
+      return;
+    }
     setOpeningId(brief._id);
     setError(null);
     try {
@@ -175,6 +184,10 @@ export default function SavedBriefsPage() {
     } finally {
       setOpeningId(null);
     }
+  }
+
+  function openDeveloperView(brief) {
+    navigate(`/project/${encodeURIComponent(brief._id)}/developer`);
   }
 
   const filtersActive = Boolean(search.trim()) || typeFilter !== 'all' || statusFilter !== 'all';
@@ -401,6 +414,7 @@ export default function SavedBriefsPage() {
                     <article key={brief._id} className="br-card br-project-card">
                       <div className="br-project-card-top">
                         <span className="br-mono-tag">{brief.projectTypeLabel}</span>
+                        <span className="br-badge br-badge-mono">{brief.publicId}</span>
                         <span className={`br-badge ${statusTone(brief.projectStatus)}`}>
                           {brief.projectStatusLabel}
                         </span>
@@ -410,12 +424,36 @@ export default function SavedBriefsPage() {
                         <span className="br-badge br-badge-mono">
                           {brief.versionTag || `v${brief.currentVersion || 1}`}
                         </span>
+                        <span className="br-badge br-badge-mono">
+                          {brief.isOwner === false ? 'Shared · ' : 'Owner'}
+                          {brief.isOwner === false
+                            ? brief.accessRole === 'developer'
+                              ? 'Developer'
+                              : 'Client'
+                            : ''}
+                        </span>
+                        {brief.openFeedback > 0 && (
+                          <span className="br-badge br-badge-unclear">
+                            {brief.openFeedback} feedback
+                          </span>
+                        )}
+                        {brief.sharedCount > 0 && (
+                          <span className="br-badge br-badge-mono">
+                            {brief.sharedCount} with access
+                          </span>
+                        )}
+                      </div>
+                      <div className="br-project-card-meta">
                         <span className="br-badge br-badge-confirmed">
                           {brief.counts?.confirmed ?? 0} confirmed
                         </span>
                         <span className="br-badge br-badge-missing">
                           {brief.openCount ?? (brief.counts?.missing ?? 0) + (brief.counts?.unclear ?? 0)} open
                         </span>
+                        {brief.targetDeadline && (
+                          <span className="br-badge br-badge-mono">{brief.targetDeadline}</span>
+                        )}
+                        {brief.budget && <span className="br-badge br-badge-mono">{brief.budget}</span>}
                         <span className="br-muted-note">{formatHistoryTime(brief.updatedAt)}</span>
                       </div>
                       {brief.tags?.length > 0 && (
@@ -428,35 +466,53 @@ export default function SavedBriefsPage() {
                         </div>
                       )}
 
-                      <div className="br-saved-actions">
+                      <div className="br-project-card-footer">
                         <button
                           type="button"
                           className="br-btn br-btn-primary br-btn-sm"
                           onClick={() => handleLoadIntoWorkspace(brief)}
                           disabled={Boolean(openingId)}
                         >
-                          {openingId === brief._id ? 'Opening…' : 'Open'} <ArrowRight size={14} />
+                          {openingId === brief._id
+                            ? 'Opening…'
+                            : brief.isOwner === false && currentUser?.role === 'developer'
+                              ? 'Open Developer View'
+                              : 'Open Workspace'}{' '}
+                          <ArrowRight size={14} />
                         </button>
                         <button
                           type="button"
-                          className="br-btn br-btn-sm br-icon-btn"
-                          onClick={() => {
-                            setMetaError(null);
-                            setSettingsBrief(brief);
-                          }}
-                          aria-label={`Manage ${brief.projectTitle}`}
-                          title="Project settings"
+                          className="br-btn br-btn-sm"
+                          onClick={() => openDeveloperView(brief)}
                         >
-                          <Settings size={14} />
+                          Developer View
                         </button>
-                        <button
-                          type="button"
-                          className="br-btn br-btn-sm br-btn-danger br-icon-btn"
-                          onClick={() => handleDelete(brief)}
-                          aria-label={`Delete ${brief.projectTitle}`}
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        <div className="br-saved-actions">
+                          {brief.isOwner !== false && (
+                            <>
+                              <button
+                                type="button"
+                                className="br-btn br-btn-sm br-icon-btn"
+                                onClick={() => {
+                                  setMetaError(null);
+                                  setSettingsBrief(brief);
+                                }}
+                                aria-label={`Manage ${brief.projectTitle}`}
+                                title="Project settings"
+                              >
+                                <Settings size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="br-btn br-btn-sm br-btn-danger br-icon-btn"
+                                onClick={() => handleDelete(brief)}
+                                aria-label={`Delete ${brief.projectTitle}`}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
                     </article>
                   ))}

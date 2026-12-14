@@ -51,7 +51,7 @@ BriefReady is a **single Node.js service**. Express exposes a small JSON API and
 | `server/inputGuard.js` | Validates the request body, enforces limits, applies the in-memory rate limiter, freezes the original text, creates a hash and analysis ID. | `guardAndFreezeInput`, `checkRateLimit`, `resetRateLimits` |
 | `server/pipeline.js` | Orchestrates extraction, verification, classification, gap detection, prioritisation, and compilation. | `runAnalysisPipeline` |
 | `server/recheckEngine.js` | Verifies only a new client follow-up reply and merges verified items into an existing analysis. | `runFollowUpRecheck` |
-| `server/aiProvider.js` | Provider registry, Gemini/OpenAI adapters, schema repair loop, retries, model fallback, degraded detection, Gemini key test. | `hasAnyProviderConfigured`, `runCall1Extraction`, `runCall2AdversarialVerdict`, `runCall3GapContextualisation`, `testGeminiConnection` |
+| `server/aiProvider.js` | Provider registry, Gemini/Groq/OpenAI adapters, model listing, schema repair loop, retries, model fallback, degraded detection. | `hasAnyProviderConfigured`, `listProviderModels`, `testProviderConnection`, `runCall1Extraction`, `runCall2AdversarialVerdict`, `runCall3GapContextualisation` |
 | `server/rulesFallbackExtractor.js` | Sentence-based extractor used when no provider is available or all calls fail. | `extractCandidatesRulesOnly`, `detectProjectContextRules` |
 | `server/verification/egrv.js` | L0 span resolution, L1 polarity/condition checks, L3 grounding, ambiguity detection, and the final rule table. | `resolveSpanL0`, `checkPolarityL1`, `checkGroundingL3`, `detectAmbiguity`, `classifyCandidate` |
 | `server/conflictDetector.js` | Finds typed quantity conflicts within a category and demotes both items. | `detectConflicts` |
@@ -72,13 +72,13 @@ BriefReady is a **single Node.js service**. Express exposes a small JSON API and
 | `client/src/App.jsx` | Router shell, public pages, and protected workspace/briefs routes. | default app component |
 | `client/src/context/AuthContext.jsx` | JWT session state, sign-in/register, and token persistence. | `AuthProvider`, `useAuth` |
 | `client/src/pages/WorkspacePage.jsx` | Input view, live workspace tabs, status filters, evidence highlighting, inline editing, voice bar, versions, sharing, exports, ledger, copy, reset, loading stages. | default page component |
-| `client/src/pages/` | Home, Features, How It Works, Projects, Shared Status, Sign In, and Register pages. | page components |
+| `client/src/pages/` | Home, Documentation, How It Works, Projects, Shared Status, Sign In, and Register pages. | page components |
 | `client/src/components/` | Navbar, Footer, project header/settings, history drawer, question wizard, voice walkthrough bar, inline voice controls, share/version/follow-up modals, shared brief view, and the 3D hero scene. | UI components |
 | `client/src/hooks/useVoiceBrief.js` | Speech recognition with a single-delivery silence/no-speech session, read-aloud, and MediaRecorder transcription fallback. | `useVoiceBrief` |
 | `client/src/utils/voiceSession.js` | Framework-free 5–10 s no-speech and post-speech silence timers with manual-stop guarding. | `createVoiceSession` |
-| `client/src/utils/briefHelpers.js` | Client-ready brief Markdown, title derivation, questions copy text. | `buildClientBriefMarkdown`, `buildQuestionsCopyText`, `deriveProjectTitle` |
-| `client/src/utils/budget.js` | Indian-rupee budget presets and custom-amount parsing/formatting. | `INR_BUDGET_RANGES`, `CUSTOM_BUDGET_OPTION`, `formatINR`, `parseINRAmount` |
-| `client/src/utils/exportBrief.js` | Browser-only PDF, DOCX, and Markdown export pipeline. | `buildExportDocumentData`, `exportBriefAsPdf`, `exportBriefAsDocx`, `exportBriefAsMarkdown` |
+| `client/src/utils/briefHelpers.js` | Client-ready brief Markdown (shared report builder), title derivation, questions copy text. | `buildClientBriefMarkdown`, `buildQuestionsCopyText`, `deriveProjectTitle` |
+| `client/src/utils/reportContent.js` | Shared descriptive report model and prose for PDF, DOCX, Markdown, and the compiled brief. | `buildReportData`, `reportToMarkdown`, `safeReportFilename` |
+| `client/src/utils/exportBrief.js` | Browser-only black-and-white PDF and DOCX rendering over the shared report model. | `buildExportDocumentData`, `buildPdf`, `buildDocx`, `exportBriefAsPdf`, `exportBriefAsDocx`, `exportBriefAsMarkdown` |
 
 ---
 
@@ -226,14 +226,19 @@ Because no branch can produce `Confirmed` from a failure, the "demote-only" inva
 
 ### 5.1 Configuration and order
 
-`getConfiguredProviders()` reads `PRIMARY_PROVIDER` (default `gemini`) and returns all providers with non-empty keys, primary first. The secondary provider is therefore an automatic fallback.
+`getConfiguredProviders()` reads `PRIMARY_PROVIDER` (default `gemini`) and returns all providers with non-empty keys, primary first. A per-request `providerConfig` from the browser can name a selected provider, which is placed first when its key is present. The secondary provider is therefore an automatic fallback.
 
 ```
-PRIMARY_PROVIDER=gemini + both keys  → ['gemini', 'openai']
-PRIMARY_PROVIDER=openai + both keys  → ['openai', 'gemini']
-only one key                          → [that provider]
-no keys                               → []  → degraded mode
+PRIMARY_PROVIDER=gemini + Gemini and Groq keys → ['gemini', 'groq']
+PRIMARY_PROVIDER=groq + both keys              → ['groq', 'gemini']
+request selects groq + both keys               → ['groq', 'gemini', ...]
+only one key                                   → [that provider]
+no keys                                        → []  → degraded mode
 ```
+
+The browser stores the selected provider, key, and model locally (`AuthContext`) and forwards them on each request as `X-AI-Provider`, `X-AI-Model`, and `X-Gemini-API-Key` or `X-Groq-API-Key`. `GET`-equivalent settings routes `/api/settings/models` and `/api/settings/test-provider` let the settings dialog list and verify the provider's real model catalogue before saving.
+
+Gemini and Groq use their native structured-output paths (`responseJsonSchema` and `response_format: json_object` respectively); both responses are still validated by the same Ajv schemas.
 
 ### 5.2 Calls and constraints
 
@@ -390,12 +395,14 @@ This is deliberately narrow: it catches quantitative contradictions, not arbitra
 
 ## 9. Authentication and persistence
 
-- **Auth (`server/auth.js`).** Passwords are hashed with `bcryptjs` (10 rounds). Login/registration return a 7-day HS256 JWT; `requireAuth` reads `Authorization: Bearer <token>` and sets `req.user`. `JWT_SECRET` is mandatory in production, random per process in development, and fixed for tests.
+- **Auth (`server/auth.js`).** Passwords are hashed with `bcryptjs` (10 rounds). Registration requires a real name and a standard email address, accepts an optional `client` or `developer` role (`client` by default), and keeps `user`/`admin` for compatibility. Login/registration return a 7-day HS256 JWT; `requireAuth` reads `Authorization: Bearer <token>` and sets `req.user`, while `optionalAuth` attaches a user when a token is present without rejecting anonymous requests. When login receives a role, a mismatch with a `client`/`developer` account returns `403`. `JWT_SECRET` is mandatory in production, random per process in development, and fixed for tests.
 - **Storage (`server/db.js`).** With a reachable `MONGODB_URI`, Mongoose is used; without one outside production, an in-memory store keeps the app runnable. Production startup fails if MongoDB is not configured. `getStorageMode()` reports `mongodb` or `memory_fallback` to `/api/health`.
-- **Models (`server/models.js`).** `UserModel` stores name, unique lowercase email, password hash, and role. `BriefRecordModel` stores a user-scoped project: title, raw prompt, project type/status/tags/archive flag, version label, the full analysis snapshot, user overrides, ledger, version records, counts, and share state (token + enabled + updated time).
+- **Models (`server/models.js`).** `UserModel` stores name, unique lowercase email, password hash, and role. `BriefRecordModel` stores a user-scoped project: title, raw prompt, project type/status/tags/archive flag, version label, the full analysis snapshot, user overrides, deadline/budget/definition-of-done parameters, workspace settings, ledger, version records, counts, share state (token + enabled + updated time), a `sharedWith` access list (`userId`, `name`, `email`, `role`, `grantedAt`, `grantedVia`), and developer feedback entries.
 - **Versioning (`shared/briefState.js`, `shared/briefDiff.js`).** Every save appends a version record with a dated snapshot of the analysis, overrides, ledger, counts, and a deterministic structured diff (resolved, updated, added, still-open) against the previous revision. Revisions carry an optional `label` and `pinned` flag; the current revision can be saved, renamed, pinned, or restored as a new revision but never deleted, and unpinned unnamed history is trimmed past 40 revisions. `currentVersion` tracks the newest record; a sparse unique index on `shareToken` keeps public links unambiguous.
-- **Sharing.** `POST /api/briefs/:id/share` toggles a random share token and syncs `projectStatus` to `shared` or back to `draft`. `buildSharePayload` constructs the public projection, stripping owner identity, tokens, and API keys. `GET /api/share/:token` is public and rate-limited; revocation clears the token so the link returns `404`.
-- **Scoping.** Every `/api/briefs` operation filters by `req.user.id`; library queries accept `q`, `type`, `status`, `shared`, `sort`, and `limit`, cap at 50 lightweight summaries with type/status/tag/version metadata, and return full snapshots only on open. Signed-in workspaces are autosaved to the owner's history by default; signed-out analyses are never persisted.
+- **Sharing.** `POST /api/briefs/:id/share` toggles a random share token and syncs `projectStatus` to `shared` or back to `draft`. `buildSharePayload` constructs the public projection, stripping owner identity, access lists, feedback, tokens, and API keys. `GET /api/share/:token` is public and rate-limited; when the caller supplies a valid token it also records that signed-in viewer in `sharedWith` (`grantedVia: "share_link"`), and revocation clears the token so the link returns `404`.
+- **Access control.** Reads are scoped to the owner plus accounts in `sharedWith`; all mutations (update, meta, share, delete, access grant/revoke, feedback status) remain owner-only. `getOwnedBriefRecord` enforces owner writes and `getBriefRecord` returns `isOwner`/`accessRole` for shared readers with `shareToken` omitted. Owners manage direct access by registered email through `/api/briefs/:id/access`.
+- **Developer feedback.** Owner and shared readers can append text or voice-transcribed suggestions scoped to a section and optional requirement ID. Each entry stores author identity/role, `source`, and `status` (`open`, `acknowledged`, `resolved`); only the owner changes status.
+- **Scoping.** Every `/api/briefs` operation filters by `req.user.id` or `sharedWith` membership; library queries accept `q`, `type`, `status`, `shared`, `sort`, and `limit`, cap at 50 lightweight summaries with type/status/tag/version metadata plus shared/feedback counts and workspace settings, and return full snapshots only on open. Signed-in workspaces are autosaved to the owner's history by default; signed-out analyses are never persisted.
 
 ---
 
@@ -415,7 +422,7 @@ This is deliberately narrow: it catches quantitative contradictions, not arbitra
 
 Deliverables are split into `confirmed` (checked) and `provisional` (unchecked, suffixed with *To be confirmed*).
 
-`renderBriefMarkdown` produces a portable Markdown document. The UI additionally compiles an extended, client-ready brief in `client/src/utils/briefHelpers.js` so user edits and ledger entries are included without a server round-trip.
+`renderBriefMarkdown` produces a portable Markdown document. The UI additionally compiles an extended, client-ready report in `client/src/utils/briefHelpers.js` through the shared `reportContent.js` builder, so user edits and ledger entries are included without a server round-trip. The report heading follows `<title> - Project Report`, and generated titles stay short enough to read as a project name.
 
 ---
 
@@ -423,7 +430,7 @@ Deliverables are split into `confirmed` (checked) and `provisional` (unchecked, 
 
 ### 11.1 Routing and state
 
-`App.jsx` is the router shell: public routes for `/`, `/features`, `/how-it-works`, `/signin`, and `/register`; protected routes for `/workspace` and `/briefs`. `AuthContext` holds the JWT session and redirects unauthenticated visitors to `/signin`. The workspace logic lives in `client/src/pages/WorkspacePage.jsx` with local state:
+`App.jsx` is the router shell: public routes for `/`, `/docs`, `/how-it-works`, `/signin`, `/register`, and `/share/:token` (with `/features` redirecting to `/docs`); protected routes for `/workspace`, `/briefs`, and `/project/:id/developer`. `AuthContext` holds the JWT session and redirects unauthenticated visitors to `/signin`; signing out clears the resume hint, workspace session, history autosave flag, and opt-in draft keys. The workspace logic lives in `client/src/pages/WorkspacePage.jsx` with local state:
 
 | State | Purpose |
 | :--- | :--- |
@@ -431,7 +438,7 @@ Deliverables are split into `confirmed` (checked) and `provisional` (unchecked, 
 | `loading`, `loadingStageIdx` | Named-stage loading labels. |
 | `errorMsg` | Preserved-input error banner. |
 | `result` | Full `AnalysisResult`. |
-| `activeTab` | `requirements` · `brief` · `questions` · `ledger` · `client`. |
+| `activeTab` | `requirements` · `brief` · `questions` · `ledger` · `developer` · `feedback` (owner) · `client`. |
 | `statusFilter` | Click-to-filter the four-state summary strip. |
 | `mobilePane` | `request` · `gaps` · `brief` segmented mobile view. |
 | `highlightedSpan` | `{ start, end, id }` for quote highlighting and scroll-into-view. |
@@ -439,6 +446,7 @@ Deliverables are split into `confirmed` (checked) and `provisional` (unchecked, 
 | `userOverrides` | Edited overview fields (deadline, budget, definition of done). |
 | `activeBriefId`, `currentVersion`, `versions` | Saved project identity and revision history. |
 | `projectTitle`, `projectMeta`, `projectMetaBusy` | Project name, type, status, tags, version tag, archive flag, and settings save state. |
+| `isOwner`, `accessRole`, `workspaceSettings`, `accessList` | Shared-reader mode, the owner's access list, and project workspace preferences. |
 | `shareState` | `{ shareEnabled, shareToken, shareUpdatedAt }` for the share modal. |
 | `historyItems`, `historyStatus`, `autoHistory`, `resumeHint` | Chat-style workspace history: owner-scoped summaries, autosave state, and the last opened brief for "continue where you left off". |
 | `editingTarget`, `editValue`, `editReason` | Inline edit dialog. |
@@ -451,12 +459,15 @@ Derived state: `recomputeBriefState` (in `shared/briefState.js`) produces the li
 
 - **Desktop:** two panes. Left is the immutable original request; right is the review workspace.
 - **Mobile:** segmented control between request, gaps, and brief.
-- The right pane starts with a clickable four-state summary strip, the voice walkthrough bar, then five tabs:
+- The right pane starts with a clickable four-state summary strip, the voice walkthrough bar, then seven view tabs:
   1. Requirements & Gaps
   2. Draft Brief & Checklist
   3. Questions
   4. Assumption Ledger
-  5. Client View (exact public share layout preview)
+  5. Developer View (read-only summary + feedback form)
+  6. Feedback (owner-only dashboard with open/resolved counts and shared access list)
+  7. Client View (exact public share layout preview)
+- Shared readers see the same brief read-only, can switch to the Developer View, and can submit text or voice feedback; owner-only actions (save, share, settings, version history, feedback status) are hidden and mutations are rejected server-side.
 - Every card can jump to its evidence with "Show in request"; the matching span is wrapped in `<mark>` and scrolled into view.
 
 ### 11.2a Voice guidance
@@ -468,7 +479,7 @@ Derived state: `recomputeBriefState` (in `shared/briefState.js`) produces the li
 - **Versions.** `VersionHistoryDrawer` creates, renames, annotates, pins, restores, and guarded-deletes revisions, with counts and deterministic diffs for each.
 - **Sharing.** `ShareModal` creates/revokes the link, copies it, and renders an offline QR code (`qrcode.react`). The public `SharedStatusPage` at `/share/:token` renders `SharedBriefView`, which is also used for the in-workspace Client View preview.
 - **Follow-up.** `FollowUpRecheckModal` posts a pasted client reply to `/api/analyze/recheck`, which verifies only the new text.
-- **Exports.** `client/src/utils/exportBrief.js` builds PDF (`jspdf` + `jspdf-autotable`), DOCX (`docx`), and Markdown entirely in the browser.
+- **Exports.** `client/src/utils/reportContent.js` turns the live brief into descriptive prose. `exportBrief.js` renders that model as black-and-white PDF (`jspdf`) and DOCX (`docx`) documents, with a first-page header block (BriefReady, project, version, client, date, type, domains, delivery model, verification method) and seven narrative sections. Markdown uses the same builder through `briefHelpers.js`.
 
 ### 11.2c Workspace history
 
@@ -505,6 +516,10 @@ The app uses `navigator.clipboard.writeText` when available. On permission denia
 - `aria-live="polite"` announcements for analysis results and evidence jumps.
 - Keyboard-operable buttons and forms.
 - Responsive reflow down to a 360 px viewport.
+
+### 11.7 Colour system
+
+`client/src/styles/neoBrutalism.css` owns the single light palette. Warm paper (`#f7f5ef`) and white surfaces carry most of the screen, deep navy (`#0b1b3a`) supplies ink, borders, and offset shadows, and lime (`#e8ff47`) is reserved for evidence highlights and annotations. Actions are semantic rather than decorative: yellow asks (`--action-ask`) for primary CTAs and questions, green saves (`--action-save`) for persisted writes, blue shares (`--action-share`) for links, active navigation, and access, coral opens feedback (`--action-feedback`), and red deletes (`--action-danger`). Confirmed, unclear, missing, and shared status chips keep their own tokens so meaning never depends on the action colour. `docs/palette-preview.html`, `docs/palette-preview-dark.html`, and `docs/palette-preview-merged.html` are reference boards, not runtime assets.
 
 ---
 
@@ -543,6 +558,7 @@ The app uses `navigator.clipboard.writeText` when available. On permission denia
 | `tests/camrd_icqp.test.js` | Exclusion handling, delegation, ranking, cap, dependency order, brief placeholders. |
 | `tests/voice_version_share.test.js` | Voice-intent classification, deterministic revision diffs, versioned save/restore, owner scoping, sanitized public shares, revocation, and incremental re-checks. |
 | `tests/projects_versions.test.js` | Project type mapping, version-tag formatting, tag normalization, owner-scoped text/type/status filters, metadata updates, named/pinned/restored revisions, guarded deletes, and voice silence/no-speech timers. |
+| `tests/access_feedback_roles.test.js` | Role selection and validation, role-mismatch login, `sharedWith` read scoping, owner-only writes, direct grant/revoke, share-link viewer recording, and text/voice developer feedback status. |
 | `tests/history.test.js` | Autosaved draft revisions, grouped library summaries, resume state, and lightweight owner-scoped history payloads. |
 | `tests/budget.test.js` | INR budget presets, custom amount parsing, and formatting. |
 
@@ -562,7 +578,7 @@ Tests are deterministic and offline: no provider credentials or reachable databa
 
 ### Add a provider
 
-1. Add a `callX` adapter in `server/aiProvider.js` following `callGemini` / `callOpenAI`.
+1. Add a `callX` adapter in `server/aiProvider.js` following `callGemini` / `callGroq` / `callOpenAI`.
 2. Register it in `getConfiguredProviders` and `invokeStructuredWithRepair`.
 3. Keep the schema in `shared/schemas.js`; do not create a parallel schema.
 4. Validate the response with Ajv before returning it.

@@ -55,7 +55,7 @@ export default function VoiceWalkthroughBar({
           answerValue: intent.answer,
           reason: intent.reason || 'Voice note recorded during walkthrough'
         });
-        const confirmation = `Recorded an answer to ${topQuestion.displayId || 'the current question'}.`;
+        const confirmation = 'Recorded an answer to the top-priority question.';
         setStatus(confirmation);
         onAnnounce?.(confirmation);
         speak(confirmation);

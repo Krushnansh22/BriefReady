@@ -11,6 +11,7 @@ import {
   normalizeProjectStatus,
   normalizeProjectType,
   normalizeTags,
+  projectPublicId,
   projectStatusLabel,
   projectTypeLabel
 } from '../shared/projectMeta.js';
@@ -103,7 +104,7 @@ export async function findUserById(id) {
   return safe;
 }
 
-export async function createUser({ name, email, passwordHash, role = 'user' }) {
+export async function createUser({ name, email, passwordHash, role = 'client' }) {
   const cleanEmail = email.trim().toLowerCase();
   if (mongoConnected) {
     const doc = await UserModel.create({ name: name.trim(), email: cleanEmail, passwordHash, role });
@@ -143,6 +144,7 @@ function buildRecordPayload(payload = {}) {
   });
 
   return {
+    publicId: String(payload.publicId || '').trim(),
     projectTitle: String(payload.projectTitle || 'Untitled Project Brief').slice(0, 200),
     projectType,
     projectStatus,
@@ -187,8 +189,13 @@ function buildRecordPayload(payload = {}) {
   };
 }
 
+function generatePublicId() {
+  return `BR-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
 export async function saveBriefRecord(userId, payload) {
   const record = buildRecordPayload(payload);
+  if (!record.publicId) record.publicId = generatePublicId();
 
   if (mongoConnected) {
     const doc = await BriefRecordModel.create({ ...record, userId });
@@ -202,6 +209,9 @@ export async function saveBriefRecord(userId, payload) {
     shareToken: null,
     shareEnabled: false,
     shareUpdatedAt: null,
+    sharedWith: [],
+    workspaceSettings: {},
+    developerFeedback: [],
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
   };
@@ -209,7 +219,53 @@ export async function saveBriefRecord(userId, payload) {
   return memDoc;
 }
 
+function sharedEntryFor(brief, userId) {
+  return (
+    (Array.isArray(brief?.sharedWith) ? brief.sharedWith : []).find(
+      (entry) => String(entry.userId) === String(userId)
+    ) || null
+  );
+}
+
+function briefWithAccess(brief, userId) {
+  if (!brief) return null;
+  const isOwner = String(brief.userId) === String(userId);
+  const access = isOwner ? null : sharedEntryFor(brief, userId);
+  const view = {
+    ...brief,
+    isOwner,
+    accessRole: isOwner ? 'owner' : access?.role || 'viewer'
+  };
+  if (!isOwner) delete view.shareToken;
+  return view;
+}
+
+/**
+ * Read access for the owner and anyone granted access through a share link or a
+ * direct grant. Mutation helpers stay owner-only.
+ */
 export async function getBriefRecord(userId, briefId) {
+  if (mongoConnected) {
+    try {
+      const brief = await BriefRecordModel.findOne({
+        _id: briefId,
+        $or: [{ userId }, { 'sharedWith.userId': userId }]
+      }).lean();
+      return briefWithAccess(brief, userId);
+    } catch {
+      return null;
+    }
+  }
+  const found =
+    memoryBriefs.find(
+      (b) =>
+        b._id === briefId &&
+        (String(b.userId) === String(userId) || Boolean(sharedEntryFor(b, userId)))
+    ) || null;
+  return briefWithAccess(found, userId);
+}
+
+export async function getOwnedBriefRecord(userId, briefId) {
   if (mongoConnected) {
     try {
       return await BriefRecordModel.findOne({ _id: briefId, userId }).lean();
@@ -226,6 +282,8 @@ export async function getBriefRecord(userId, briefId) {
 
 export async function updateBriefRecord(userId, briefId, payload) {
   const patch = buildRecordPayload(payload);
+  // Never overwrite a stored project id with an empty value on older records.
+  if (!patch.publicId) delete patch.publicId;
 
   if (mongoConnected) {
     try {
@@ -375,6 +433,21 @@ function applyRestoredVersion(record, target, { label = '', note = '' } = {}) {
   };
 }
 
+const WORKSPACE_DEFAULTS = Object.freeze({
+  allowDeveloperSuggestions: true,
+  allowVoiceFeedback: true,
+  defaultView: 'workspace'
+});
+
+function normalizeWorkspaceSettings(value = {}, base = {}) {
+  const merged = { ...WORKSPACE_DEFAULTS, ...(base || {}), ...(value || {}) };
+  return {
+    allowDeveloperSuggestions: merged.allowDeveloperSuggestions !== false,
+    allowVoiceFeedback: merged.allowVoiceFeedback !== false,
+    defaultView: merged.defaultView === 'developer' ? 'developer' : 'workspace'
+  };
+}
+
 export async function updateBriefMeta(userId, briefId, patch = {}) {
   const timestamp = new Date().toISOString();
   const clean = {};
@@ -386,6 +459,18 @@ export async function updateBriefMeta(userId, briefId, patch = {}) {
   }
   if (patch.tags !== undefined) clean.tags = normalizeTags(patch.tags);
   if (patch.archived !== undefined) clean.archived = patch.archived === true;
+  if (typeof patch.targetDeadline === 'string') {
+    clean.targetDeadline = patch.targetDeadline.trim().slice(0, 160) || 'To be confirmed';
+  }
+  if (typeof patch.budget === 'string') {
+    clean.budget = patch.budget.trim().slice(0, 160) || 'To be confirmed';
+  }
+  if (typeof patch.definitionOfDone === 'string') {
+    clean.definitionOfDone = patch.definitionOfDone.trim().slice(0, 300) || 'To be confirmed';
+  }
+  const overrideFields = ['targetDeadline', 'budget', 'definitionOfDone'].filter(
+    (field) => clean[field] !== undefined
+  );
 
   if (mongoConnected) {
     try {
@@ -402,6 +487,16 @@ export async function updateBriefMeta(userId, briefId, patch = {}) {
         shareEnabled: existing.shareEnabled === true,
         explicitStatus
       });
+      if (overrideFields.length > 0) {
+        clean.userOverrides = { ...(existing.userOverrides || {}) };
+        for (const field of overrideFields) clean.userOverrides[field] = clean[field];
+      }
+      if (patch.workspaceSettings !== undefined) {
+        clean.workspaceSettings = normalizeWorkspaceSettings(
+          patch.workspaceSettings,
+          existing.workspaceSettings
+        );
+      }
       return await BriefRecordModel.findOneAndUpdate(
         { _id: briefId, userId },
         { $set: { ...clean, updatedAt: timestamp } },
@@ -417,6 +512,16 @@ export async function updateBriefMeta(userId, briefId, patch = {}) {
   );
   if (!found) return null;
   Object.assign(found, clean);
+  if (overrideFields.length > 0) {
+    found.userOverrides = { ...(found.userOverrides || {}) };
+    for (const field of overrideFields) found.userOverrides[field] = clean[field];
+  }
+  if (patch.workspaceSettings !== undefined) {
+    found.workspaceSettings = normalizeWorkspaceSettings(
+      patch.workspaceSettings,
+      found.workspaceSettings
+    );
+  }
   found.projectStatus = deriveProjectStatus({
     archived: found.archived === true,
     shareEnabled: found.shareEnabled === true,
@@ -702,8 +807,17 @@ function sortHistoryBriefs(briefs, sort = 'recent') {
 
 function summarizeBriefForHistory(brief) {
   const meta = deriveProjectSummary(brief);
+  const feedback = Array.isArray(brief.developerFeedback) ? brief.developerFeedback : [];
+  const sharedWith = (Array.isArray(brief.sharedWith) ? brief.sharedWith : []).map((entry) => ({
+    userId: String(entry.userId),
+    name: entry.name || '',
+    role: entry.role || 'client',
+    grantedAt: entry.grantedAt || null,
+    grantedVia: entry.grantedVia || 'share_link'
+  }));
   return {
     _id: brief._id,
+    publicId: projectPublicId(brief),
     projectTitle: brief.projectTitle || 'Untitled Project Brief',
     projectType: meta.projectType,
     projectTypeLabel: meta.projectTypeLabel,
@@ -717,10 +831,16 @@ function summarizeBriefForHistory(brief) {
     domains: brief.domains || ['general'],
     targetDeadline: brief.targetDeadline || 'To be confirmed',
     budget: brief.budget || 'To be confirmed',
+    definitionOfDone: brief.definitionOfDone || 'To be confirmed',
     counts: brief.counts || {},
     openCount: meta.openCount,
     currentVersion: brief.currentVersion || 1,
     shareEnabled: Boolean(brief.shareEnabled),
+    sharedWith,
+    sharedCount: sharedWith.length,
+    feedbackCount: feedback.length,
+    openFeedback: feedback.filter((entry) => entry.status === 'open').length,
+    workspaceSettings: normalizeWorkspaceSettings(brief.workspaceSettings),
     createdAt: brief.createdAt || null,
     updatedAt: brief.updatedAt || brief.createdAt || null
   };
@@ -736,19 +856,23 @@ export async function listBriefRecordsByUser(userId, filters = {}) {
   const sort = ['recent', 'name', 'version'].includes(filters.sort) ? filters.sort : 'recent';
 
   if (mongoConnected) {
-    const mongoQuery = { userId };
+    const mongoQuery = { $or: [{ userId }, { 'sharedWith.userId': userId }] };
     if (type) mongoQuery.projectType = type;
     if (status) mongoQuery.projectStatus = status;
     if (shared === 'true') mongoQuery.shareEnabled = true;
     if (shared === 'false') mongoQuery.shareEnabled = { $ne: true };
     if (query) {
       const rx = new RegExp(escapeRegex(query), 'i');
-      mongoQuery.$or = [
-        { projectTitle: rx },
-        { rawPrompt: rx },
-        { tags: rx },
-        { versionLabel: rx },
-        { domains: rx }
+      mongoQuery.$and = [
+        {
+          $or: [
+            { projectTitle: rx },
+            { rawPrompt: rx },
+            { tags: rx },
+            { versionLabel: rx },
+            { domains: rx }
+          ]
+        }
       ];
     }
     const sortSpec =
@@ -761,20 +885,37 @@ export async function listBriefRecordsByUser(userId, filters = {}) {
       .sort(sortSpec)
       .limit(limit)
       .select(
-        'projectTitle projectType projectStatus tags archived versionLabel rawPrompt domains targetDeadline budget counts currentVersion shareEnabled createdAt updatedAt'
+        'userId publicId projectTitle projectType projectStatus tags archived versionLabel rawPrompt domains targetDeadline budget definitionOfDone counts currentVersion shareEnabled sharedWith developerFeedback workspaceSettings createdAt updatedAt'
       )
       .lean();
-    return docs.map(summarizeBriefForHistory);
+    return docs.map((brief) => {
+      const summary = summarizeBriefForHistory(brief);
+      const isOwner = String(brief.userId) === String(userId);
+      return {
+        ...summary,
+        isOwner,
+        accessRole: isOwner ? 'owner' : sharedEntryFor(brief, userId)?.role || 'viewer'
+      };
+    });
   }
 
   return sortHistoryBriefs(
     memoryBriefs.filter(
-      (brief) => String(brief.userId) === String(userId) && matchesHistoryQuery(brief, filters)
+      (brief) =>
+        (String(brief.userId) === String(userId) || Boolean(sharedEntryFor(brief, userId))) &&
+        matchesHistoryQuery(brief, filters)
     ),
     sort
   )
     .slice(0, limit)
-    .map(summarizeBriefForHistory);
+    .map((brief) => {
+      const isOwner = String(brief.userId) === String(userId);
+      return {
+        ...summarizeBriefForHistory(brief),
+        isOwner,
+        accessRole: isOwner ? 'owner' : sharedEntryFor(brief, userId)?.role || 'viewer'
+      };
+    });
 }
 
 export async function deleteBriefRecord(userId, briefId) {
@@ -788,6 +929,199 @@ export async function deleteBriefRecord(userId, briefId) {
   if (idx === -1) return false;
   memoryBriefs.splice(idx, 1);
   return true;
+}
+
+function accessEntryFromUser(user, grantedVia = 'share_link') {
+  return {
+    userId: String(user._id || user.id || user.userId),
+    name: String(user.name || 'Signed-in user').slice(0, 80),
+    email: String(user.email || '').toLowerCase().slice(0, 160),
+    role: user.role || 'client',
+    grantedAt: new Date().toISOString(),
+    grantedVia
+  };
+}
+
+/**
+ * Record an authenticated visitor who opened a share link, so the owner can see
+ * exactly who has access. Deduplicated by userId and never records the owner.
+ */
+export async function recordShareAccess(token, user) {
+  const brief = await findBriefByShareToken(token);
+  if (!brief || !user) return null;
+  if (String(brief.userId) === String(user.id || user._id)) return brief;
+  if (sharedEntryFor(brief, user.id || user._id)) return brief;
+
+  const entry = accessEntryFromUser(user, 'share_link');
+  if (mongoConnected) {
+    try {
+      return await BriefRecordModel.findOneAndUpdate(
+        { _id: brief._id, 'sharedWith.userId': { $ne: entry.userId } },
+        { $push: { sharedWith: entry } },
+        { new: true }
+      ).lean();
+    } catch {
+      return null;
+    }
+  }
+  const found = memoryBriefs.find((item) => item._id === brief._id);
+  if (!found) return null;
+  if (!Array.isArray(found.sharedWith)) found.sharedWith = [];
+  if (!sharedEntryFor(found, entry.userId)) found.sharedWith.push(entry);
+  found.updatedAt = new Date().toISOString();
+  return found;
+}
+
+export async function listBriefAccess(userId, briefId) {
+  const brief = await getOwnedBriefRecord(userId, briefId);
+  if (!brief) return null;
+  return (Array.isArray(brief.sharedWith) ? brief.sharedWith : []).map((entry) => ({
+    userId: String(entry.userId),
+    name: entry.name || '',
+    email: entry.email || '',
+    role: entry.role || 'client',
+    grantedAt: entry.grantedAt || null,
+    grantedVia: entry.grantedVia || 'share_link'
+  }));
+}
+
+export async function grantBriefAccess(userId, briefId, targetUser) {
+  const brief = await getOwnedBriefRecord(userId, briefId);
+  if (!brief || !targetUser) return null;
+  const targetId = String(targetUser._id || targetUser.userId);
+  if (targetId === String(userId)) {
+    return { error: 'The project owner already has full access.' };
+  }
+  const existing = sharedEntryFor(brief, targetId);
+  const entry = accessEntryFromUser(targetUser, 'direct');
+  const targetObjectId = mongoose.Types.ObjectId.isValid(targetId)
+    ? new mongoose.Types.ObjectId(targetId)
+    : targetId;
+  if (mongoConnected) {
+    try {
+      const update = existing
+        ? { $set: { 'sharedWith.$[entry].name': entry.name, 'sharedWith.$[entry].role': entry.role } }
+        : { $push: { sharedWith: entry } };
+      return await BriefRecordModel.findOneAndUpdate(
+        { _id: briefId, userId },
+        update,
+        existing
+          ? { new: true, arrayFilters: [{ 'entry.userId': targetObjectId }] }
+          : { new: true }
+      ).lean();
+    } catch {
+      return null;
+    }
+  }
+  const found = memoryBriefs.find(
+    (b) => b._id === briefId && String(b.userId) === String(userId)
+  );
+  if (!found) return null;
+  if (!Array.isArray(found.sharedWith)) found.sharedWith = [];
+  if (existing) {
+    existing.name = entry.name;
+    existing.role = entry.role;
+    existing.email = entry.email;
+  } else {
+    found.sharedWith.push(entry);
+  }
+  found.updatedAt = new Date().toISOString();
+  return found;
+}
+
+export async function revokeBriefAccess(userId, briefId, targetUserId) {
+  const targetObjectId = mongoose.Types.ObjectId.isValid(targetUserId)
+    ? new mongoose.Types.ObjectId(targetUserId)
+    : targetUserId;
+  if (mongoConnected) {
+    try {
+      return await BriefRecordModel.findOneAndUpdate(
+        { _id: briefId, userId },
+        { $pull: { sharedWith: { userId: targetObjectId } } },
+        { new: true }
+      ).lean();
+    } catch {
+      return null;
+    }
+  }
+  const found = memoryBriefs.find(
+    (b) => b._id === briefId && String(b.userId) === String(userId)
+  );
+  if (!found) return null;
+  found.sharedWith = (Array.isArray(found.sharedWith) ? found.sharedWith : []).filter(
+    (entry) => String(entry.userId) !== String(targetUserId)
+  );
+  found.updatedAt = new Date().toISOString();
+  return found;
+}
+
+function feedbackEntry(author, payload = {}) {
+  return {
+    id: `fb_${crypto.randomUUID().slice(0, 12)}`,
+    authorId: String(author.id || author._id),
+    authorName: String(author.name || 'Reviewer').slice(0, 80),
+    authorRole: author.role || 'developer',
+    targetSection: String(payload.targetSection || 'general').slice(0, 80),
+    targetItemId: String(payload.targetItemId || '').slice(0, 120),
+    comment: String(payload.comment || '').trim().slice(0, 2000),
+    source: payload.source === 'voice' ? 'voice' : 'text',
+    status: 'open',
+    createdAt: new Date().toISOString()
+  };
+}
+
+export async function addDeveloperFeedback(readerId, briefId, author, payload = {}) {
+  const brief = await getBriefRecord(readerId, briefId);
+  if (!brief) return null;
+  const entry = feedbackEntry(author, payload);
+  if (!entry.comment) return { error: 'Feedback cannot be empty.' };
+
+  if (mongoConnected) {
+    try {
+      return await BriefRecordModel.findOneAndUpdate(
+        { _id: briefId, $or: [{ userId: readerId }, { 'sharedWith.userId': readerId }] },
+        { $push: { developerFeedback: entry } },
+        { new: true }
+      ).lean();
+    } catch {
+      return null;
+    }
+  }
+  const found = memoryBriefs.find(
+    (b) => b._id === briefId && Boolean(sharedEntryFor(b, readerId))
+  ) || memoryBriefs.find((b) => b._id === briefId && String(b.userId) === String(readerId));
+  if (!found) return null;
+  if (!Array.isArray(found.developerFeedback)) found.developerFeedback = [];
+  found.developerFeedback.push(entry);
+  found.updatedAt = new Date().toISOString();
+  return found;
+}
+
+export async function updateDeveloperFeedbackStatus(userId, briefId, feedbackId, status) {
+  if (!['open', 'acknowledged', 'resolved'].includes(status)) return null;
+
+  if (mongoConnected) {
+    try {
+      return await BriefRecordModel.findOneAndUpdate(
+        { _id: briefId, userId, 'developerFeedback.id': feedbackId },
+        { $set: { 'developerFeedback.$.status': status, updatedAt: new Date().toISOString() } },
+        { new: true }
+      ).lean();
+    } catch {
+      return null;
+    }
+  }
+  const found = memoryBriefs.find(
+    (b) => b._id === briefId && String(b.userId) === String(userId)
+  );
+  if (!found) return null;
+  const entry = (Array.isArray(found.developerFeedback) ? found.developerFeedback : []).find(
+    (item) => item.id === feedbackId
+  );
+  if (!entry) return null;
+  entry.status = status;
+  found.updatedAt = new Date().toISOString();
+  return found;
 }
 
 export function resetMemoryDb() {

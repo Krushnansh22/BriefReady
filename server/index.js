@@ -7,7 +7,12 @@ import express from 'express';
 import { checkRateLimit, guardAndFreezeInput } from './inputGuard.js';
 import { runAnalysisPipeline } from './pipeline.js';
 import { runFollowUpRecheck } from './recheckEngine.js';
-import { hasAnyProviderConfigured, testGeminiConnection } from './aiProvider.js';
+import {
+  hasAnyProviderConfigured,
+  listProviderModels,
+  testGeminiConnection,
+  testProviderConnection
+} from './aiProvider.js';
 import {
   connectDatabase,
   getStorageMode,
@@ -15,6 +20,7 @@ import {
   listBriefRecordsByUser,
   deleteBriefRecord,
   getBriefRecord,
+  getOwnedBriefRecord,
   updateBriefRecord,
   updateBriefMeta,
   addBriefVersion,
@@ -22,9 +28,16 @@ import {
   deleteBriefVersion,
   restoreBriefVersion,
   setBriefShare,
-  findBriefByShareToken
+  findBriefByShareToken,
+  findUserByEmail,
+  listBriefAccess,
+  grantBriefAccess,
+  revokeBriefAccess,
+  recordShareAccess,
+  addDeveloperFeedback,
+  updateDeveloperFeedbackStatus
 } from './db.js';
-import { requireAuth, handleRegister, handleLogin, handleMe } from './auth.js';
+import { requireAuth, optionalAuth, handleRegister, handleLogin, handleMe } from './auth.js';
 import {
   validateAnalysisRecheck,
   validateBriefUpdate,
@@ -34,6 +47,9 @@ import {
   validateVersionRestore,
   validateShareToggle,
   validateVoiceTranscribe,
+  validateDeveloperFeedbackCreate,
+  validateDeveloperFeedbackStatus,
+  validateAccessGrant,
   formatAjvErrors
 } from '../shared/schemas.js';
 import {
@@ -43,7 +59,7 @@ import {
   recomputeBriefState
 } from '../shared/briefState.js';
 import { attachVersionDiffs } from '../shared/briefDiff.js';
-import { deriveProjectStatus, deriveProjectType } from '../shared/projectMeta.js';
+import { deriveProjectStatus, deriveProjectType, deriveProjectTitle } from '../shared/projectMeta.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -68,12 +84,33 @@ We definitely need a Home page, Menu page, and Contact page with a contact form.
 We do not need a blog or online payments right now.
 Our designer will send the logo by Friday, and we want to launch by 15 March if all copy is ready on time.`;
 
+function headerValue(req, name) {
+  return typeof req.headers[name] === 'string' ? req.headers[name].trim() : '';
+}
+
 function providerConfigFromHeaders(req) {
-  const key =
-    typeof req.headers['x-gemini-api-key'] === 'string' ? req.headers['x-gemini-api-key'].trim() : '';
-  const model =
-    typeof req.headers['x-gemini-model'] === 'string' ? req.headers['x-gemini-model'].trim() : '';
-  return key ? { geminiApiKey: key, geminiModel: model } : null;
+  const provider = headerValue(req, 'x-ai-provider').toLowerCase();
+  const geminiApiKey = headerValue(req, 'x-gemini-api-key');
+  const geminiModel = headerValue(req, 'x-gemini-model');
+  const groqApiKey = headerValue(req, 'x-groq-api-key');
+  const groqModel = headerValue(req, 'x-groq-model');
+  const sharedModel = headerValue(req, 'x-ai-model');
+
+  if (!provider && !geminiApiKey && !groqApiKey) return null;
+
+  const selected = provider || (groqApiKey ? 'groq' : 'gemini');
+
+  return {
+    provider: selected,
+    ...(geminiApiKey ? { geminiApiKey } : {}),
+    ...(geminiModel || (selected === 'gemini' && sharedModel)
+      ? { geminiModel: geminiModel || sharedModel }
+      : {}),
+    ...(groqApiKey ? { groqApiKey } : {}),
+    ...(groqModel || (selected === 'groq' && sharedModel)
+      ? { groqModel: groqModel || sharedModel }
+      : {})
+  };
 }
 
 const MAX_BRIEF_SNAPSHOT_BYTES = 1_500_000;
@@ -90,7 +127,12 @@ function persistablePayload(body, baseVersion = null) {
   const result = body.result || null;
   const userOverrides = body.userOverrides || {};
   const assumptionLedger = Array.isArray(body.assumptionLedger) ? body.assumptionLedger : [];
-  const projectTitle = String(body.projectTitle || 'Untitled Project Brief').slice(0, 200);
+  const requestedTitle = String(body.projectTitle || '').trim();
+  const projectTitle = (
+    requestedTitle && requestedTitle !== 'Untitled Project Brief'
+      ? requestedTitle
+      : deriveProjectTitle(result, userOverrides)
+  ).slice(0, 200);
   const snapshot = result ? buildBriefSnapshot(result, { projectTitle }) : body.snapshot || null;
   const state = result
     ? recomputeBriefState({ result, userOverrides, assumptionLedger })
@@ -152,6 +194,7 @@ function persistablePayload(body, baseVersion = null) {
     withDiffs.length > 0 ? withDiffs[withDiffs.length - 1].version : Number(body.currentVersion || 1);
 
   return {
+    publicId: body.publicId || baseVersion?.publicId || '',
     projectTitle,
     projectType:
       body.projectType ||
@@ -271,7 +314,7 @@ export function createApp() {
     if (briefSnapshotTooLarge(req.body)) {
       return res.status(413).json({ error: 'Brief snapshot is too large to save.' });
     }
-    const existing = await getBriefRecord(req.user.id, req.params.id);
+    const existing = await getOwnedBriefRecord(req.user.id, req.params.id);
     if (!existing) {
       return res.status(404).json({ error: 'Saved brief not found.' });
     }
@@ -370,6 +413,91 @@ export function createApp() {
     })
   );
 
+  app.get('/api/briefs/:id/access', requireAuth, asyncHandler(async (req, res) => {
+    const access = await listBriefAccess(req.user.id, req.params.id);
+    if (!access) {
+      return res.status(404).json({ error: 'Saved brief not found.' });
+    }
+    return res.json({ access });
+  }));
+
+  app.post('/api/briefs/:id/access', requireAuth, asyncHandler(async (req, res) => {
+    if (!validateAccessGrant(req.body)) {
+      return res.status(400).json({ error: `Invalid access grant: ${formatAjvErrors(validateAccessGrant.errors)}` });
+    }
+    const target = await findUserByEmail(String(req.body.email || '').trim().toLowerCase());
+    if (!target) {
+      return res.status(404).json({ error: 'No registered account uses that email.' });
+    }
+    const updated = await grantBriefAccess(req.user.id, req.params.id, target);
+    if (!updated) {
+      return res.status(404).json({ error: 'Saved brief not found.' });
+    }
+    if (updated.error) {
+      return res.status(400).json({ error: updated.error });
+    }
+    const access = await listBriefAccess(req.user.id, req.params.id);
+    return res.status(201).json({ access: access || [] });
+  }));
+
+  app.delete('/api/briefs/:id/access/:targetUserId', requireAuth, asyncHandler(async (req, res) => {
+    const updated = await revokeBriefAccess(req.user.id, req.params.id, req.params.targetUserId);
+    if (!updated) {
+      return res.status(404).json({ error: 'Saved brief not found.' });
+    }
+    const access = await listBriefAccess(req.user.id, req.params.id);
+    return res.json({ access: access || [] });
+  }));
+
+  app.get('/api/briefs/:id/feedback', requireAuth, asyncHandler(async (req, res) => {
+    const brief = await getBriefRecord(req.user.id, req.params.id);
+    if (!brief) {
+      return res.status(404).json({ error: 'Saved brief not found.' });
+    }
+    return res.json({
+      feedback: Array.isArray(brief.developerFeedback) ? brief.developerFeedback : [],
+      isOwner: brief.isOwner === true
+    });
+  }));
+
+  app.post('/api/briefs/:id/feedback', requireAuth, asyncHandler(async (req, res) => {
+    if (!validateDeveloperFeedbackCreate(req.body || {})) {
+      return res.status(400).json({
+        error: `Invalid feedback: ${formatAjvErrors(validateDeveloperFeedbackCreate.errors)}`
+      });
+    }
+    const updated = await addDeveloperFeedback(req.user.id, req.params.id, req.user, req.body || {});
+    if (!updated) {
+      return res.status(404).json({ error: 'Saved brief not found or not shared with you.' });
+    }
+    if (updated.error) {
+      return res.status(400).json({ error: updated.error });
+    }
+    return res.status(201).json({
+      feedback: Array.isArray(updated.developerFeedback) ? updated.developerFeedback : []
+    });
+  }));
+
+  app.patch('/api/briefs/:id/feedback/:feedbackId', requireAuth, asyncHandler(async (req, res) => {
+    if (!validateDeveloperFeedbackStatus(req.body || {})) {
+      return res.status(400).json({
+        error: `Invalid feedback status: ${formatAjvErrors(validateDeveloperFeedbackStatus.errors)}`
+      });
+    }
+    const updated = await updateDeveloperFeedbackStatus(
+      req.user.id,
+      req.params.id,
+      req.params.feedbackId,
+      req.body.status
+    );
+    if (!updated) {
+      return res.status(404).json({ error: 'Feedback entry not found.' });
+    }
+    return res.json({
+      feedback: Array.isArray(updated.developerFeedback) ? updated.developerFeedback : []
+    });
+  }));
+
   app.post('/api/briefs/:id/share', requireAuth, asyncHandler(async (req, res) => {
     if (!validateShareToggle(req.body)) {
       return res.status(400).json({ error: `Invalid share toggle: ${formatAjvErrors(validateShareToggle.errors)}` });
@@ -395,7 +523,7 @@ export function createApp() {
   }));
 
   // Public, sanitized client-facing share view (no owner identifiers or keys).
-  app.get('/api/share/:token', asyncHandler(async (req, res) => {
+  app.get('/api/share/:token', optionalAuth, asyncHandler(async (req, res) => {
     const rate = checkRateLimit(`share:${req.ip || 'local'}`);
     if (!rate.allowed) {
       return res.status(429).json({ error: 'Too many share requests. Please try again shortly.' });
@@ -403,6 +531,15 @@ export function createApp() {
     const brief = await findBriefByShareToken(req.params.token);
     if (!brief || !brief.shareEnabled || !brief.snapshot) {
       return res.status(404).json({ error: 'This share link is invalid or has been revoked.' });
+    }
+    // A signed-in viewer is recorded for the owner's access list, but the
+    // public payload itself never includes identities.
+    if (req.user) {
+      try {
+        await recordShareAccess(req.params.token, req.user);
+      } catch {
+        // Access tracking must never block the public read-only view.
+      }
     }
     const share = buildSharePayload({
       result: brief.snapshot,
@@ -416,7 +553,34 @@ export function createApp() {
     return res.json({ share });
   }));
 
-  // Settings: test user-supplied Gemini API key before saving
+  app.post('/api/share/:token/access', requireAuth, asyncHandler(async (req, res) => {
+    const updated = await recordShareAccess(req.params.token, req.user);
+    if (!updated) {
+      return res.status(404).json({ error: 'This share link is invalid or has been revoked.' });
+    }
+    return res.json({ ok: true });
+  }));
+
+  // Settings: list live models and test a user-supplied provider key before saving
+  app.post('/api/settings/models', requireAuth, async (req, res) => {
+    const { provider, apiKey } = req.body || {};
+    const outcome = await listProviderModels({ provider, apiKey });
+    if (!outcome.ok) {
+      return res.status(outcome.status || 400).json({ ok: false, error: outcome.error });
+    }
+    return res.json(outcome);
+  });
+
+  app.post('/api/settings/test-provider', requireAuth, async (req, res) => {
+    const { provider, apiKey, model } = req.body || {};
+    const outcome = await testProviderConnection({ provider, apiKey, model });
+    if (!outcome.ok) {
+      return res.status(outcome.status || 400).json({ ok: false, error: outcome.error });
+    }
+    return res.json(outcome);
+  });
+
+  // Backwards-compatible Gemini-only route.
   app.post('/api/settings/test-gemini', requireAuth, async (req, res) => {
     const { apiKey, model } = req.body || {};
     const outcome = await testGeminiConnection({ apiKey, model });
@@ -447,13 +611,7 @@ export function createApp() {
       return res.status(guarded.status).json({ error: guarded.error });
     }
 
-    const customGeminiKey =
-      typeof req.headers['x-gemini-api-key'] === 'string' ? req.headers['x-gemini-api-key'].trim() : '';
-    const customGeminiModel =
-      typeof req.headers['x-gemini-model'] === 'string' ? req.headers['x-gemini-model'].trim() : '';
-    const providerConfig = customGeminiKey
-      ? { geminiApiKey: customGeminiKey, geminiModel: customGeminiModel }
-      : null;
+    const providerConfig = providerConfigFromHeaders(req);
 
     try {
       const result = await runAnalysisPipeline({ ...guarded, providerConfig });

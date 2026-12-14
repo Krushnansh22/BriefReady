@@ -1,6 +1,29 @@
-import React, { useEffect, useState } from 'react';
-import { X, Copy, Check, QrCode, RefreshCw, ShieldOff, Link2, AlertTriangle } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  X,
+  Copy,
+  Check,
+  QrCode,
+  RefreshCw,
+  ShieldOff,
+  Link2,
+  AlertTriangle,
+  UserPlus,
+  Trash2,
+  Users
+} from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
+
+function roleBadgeClass(role) {
+  return role === 'developer' ? 'br-badge-user' : 'br-badge-mono';
+}
+
+function roleLabel(role) {
+  if (role === 'developer') return 'Developer';
+  if (role === 'client') return 'Client';
+  if (role === 'admin') return 'Admin';
+  return 'Client';
+}
 
 export default function ShareModal({
   isOpen,
@@ -10,26 +33,62 @@ export default function ShareModal({
   shareEnabled,
   shareToken,
   shareUpdatedAt,
-  onShareChange
+  onShareChange,
+  onAccessChange
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [copied, setCopied] = useState(false);
   const [localEnabled, setLocalEnabled] = useState(Boolean(shareEnabled));
   const [localToken, setLocalToken] = useState(shareToken || '');
+  const [access, setAccess] = useState([]);
+  const [accessLoading, setAccessLoading] = useState(false);
+  const [accessError, setAccessError] = useState(null);
+  const [grantEmail, setGrantEmail] = useState('');
+  const [granting, setGranting] = useState(false);
+  const [revokingId, setRevokingId] = useState(null);
 
   useEffect(() => {
     setLocalEnabled(Boolean(shareEnabled));
     setLocalToken(shareToken || '');
     setError(null);
     setCopied(false);
+    setAccessError(null);
+    setGrantEmail('');
   }, [isOpen, shareEnabled, shareToken]);
+
+  const loadAccess = useCallback(async () => {
+    if (!briefId || !authToken) return;
+    setAccessLoading(true);
+    setAccessError(null);
+    try {
+      const res = await fetch(`/api/briefs/${briefId}/access`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not load project access.');
+      setAccess(Array.isArray(data.access) ? data.access : []);
+    } catch (err) {
+      setAccessError(err.message || 'Could not load project access.');
+    } finally {
+      setAccessLoading(false);
+    }
+  }, [briefId, authToken]);
+
+  useEffect(() => {
+    if (isOpen && briefId) loadAccess();
+  }, [isOpen, briefId, loadAccess]);
 
   if (!isOpen) return null;
 
   const shareUrl = localToken
     ? `${typeof window !== 'undefined' ? window.location.origin : ''}/share/${localToken}`
     : '';
+
+  function updateAccess(next) {
+    setAccess(next);
+    onAccessChange?.(next);
+  }
 
   async function toggle(enabled) {
     if (!briefId) {
@@ -56,6 +115,7 @@ export default function ShareModal({
         shareToken: data.shareToken || null,
         shareUpdatedAt: data.shareUpdatedAt || null
       });
+      if (!data.shareEnabled) updateAccess([]);
     } catch (err) {
       setError(err.message || 'Could not update the share link.');
     } finally {
@@ -75,6 +135,54 @@ export default function ShareModal({
       setTimeout(() => setCopied(false), 2000);
     } catch {
       setError('Clipboard permission was denied. Select the link below and copy it manually.');
+    }
+  }
+
+  async function grantAccess(event) {
+    event.preventDefault();
+    const email = grantEmail.trim();
+    if (!email || !briefId) return;
+    setGranting(true);
+    setAccessError(null);
+    try {
+      const res = await fetch(`/api/briefs/${briefId}/access`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`
+        },
+        body: JSON.stringify({ email })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not grant access.');
+      updateAccess(Array.isArray(data.access) ? data.access : []);
+      setGrantEmail('');
+    } catch (err) {
+      setAccessError(err.message || 'Could not grant access.');
+    } finally {
+      setGranting(false);
+    }
+  }
+
+  async function revokeAccess(entry) {
+    if (!briefId || revokingId) return;
+    setRevokingId(String(entry.userId));
+    setAccessError(null);
+    try {
+      const res = await fetch(
+        `/api/briefs/${briefId}/access/${encodeURIComponent(entry.userId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${authToken}` }
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not revoke access.');
+      updateAccess(Array.isArray(data.access) ? data.access : []);
+    } catch (err) {
+      setAccessError(err.message || 'Could not revoke access.');
+    } finally {
+      setRevokingId(null);
     }
   }
 
@@ -107,7 +215,7 @@ export default function ShareModal({
               <div className="br-share-toggle">
                 <button
                   type="button"
-                  className={`br-btn ${localEnabled ? 'br-btn-primary' : ''}`}
+                  className={`br-btn ${localEnabled ? 'br-btn-danger' : 'br-btn-share'}`}
                   onClick={() => toggle(!localEnabled)}
                   disabled={busy}
                 >
@@ -137,7 +245,7 @@ export default function ShareModal({
 
               {localEnabled && shareUrl && (
                 <div className="br-qr-wrap">
-                  <QRCodeSVG value={shareUrl} size={148} bgColor="#ffffff" fgColor="#111111" level="M" />
+                  <QRCodeSVG value={shareUrl} size={148} bgColor="#ffffff" fgColor="#0b1b3a" level="M" />
                   <div>
                     <strong>Scan on mobile</strong>
                     <p className="br-muted-note" style={{ margin: 0 }}>
@@ -149,6 +257,79 @@ export default function ShareModal({
                   </div>
                 </div>
               )}
+
+              <div style={{ marginTop: '1rem' }}>
+                <div className="br-card-header-row">
+                  <strong style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <Users size={15} /> Shared project access
+                  </strong>
+                  <button
+                    type="button"
+                    className="br-btn br-btn-sm br-icon-btn"
+                    onClick={loadAccess}
+                    disabled={accessLoading}
+                    aria-label="Refresh access list"
+                    title="Refresh access list"
+                  >
+                    <RefreshCw size={13} />
+                  </button>
+                </div>
+                <p className="br-muted-note" style={{ marginTop: '0.25rem' }}>
+                  Signed-in people who opened the link are listed here. You can also grant access directly by email.
+                </p>
+
+                {accessLoading ? (
+                  <div className="br-access-empty">Loading access list…</div>
+                ) : access.length === 0 ? (
+                  <div className="br-access-empty">No one else has opened this project yet.</div>
+                ) : (
+                  <div className="br-access-list">
+                    {access.map((entry) => (
+                      <div key={entry.userId} className="br-access-row">
+                        <div className="br-access-identity">
+                          <strong>{entry.name || 'Signed-in user'}</strong>
+                          <span>
+                            {entry.email || 'No email on record'}
+                            {entry.grantedVia === 'direct' ? ' · granted directly' : ' · via share link'}
+                          </span>
+                        </div>
+                        <span className={`br-badge ${roleBadgeClass(entry.role)}`}>{roleLabel(entry.role)}</span>
+                        <button
+                          type="button"
+                          className="br-btn br-btn-sm br-btn-danger br-icon-btn"
+                          onClick={() => revokeAccess(entry)}
+                          disabled={revokingId === String(entry.userId)}
+                          aria-label={`Revoke access for ${entry.name || entry.email}`}
+                          title="Revoke access"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <form className="br-grant-form" onSubmit={grantAccess}>
+                  <input
+                    className="br-input"
+                    type="email"
+                    placeholder="developer@studio.com"
+                    value={grantEmail}
+                    onChange={(event) => setGrantEmail(event.target.value)}
+                    aria-label="Grant access by email"
+                    required
+                  />
+                  <button type="submit" className="br-btn br-btn-sm br-btn-primary" disabled={granting}>
+                    <UserPlus size={14} /> {granting ? 'Granting…' : 'Grant access'}
+                  </button>
+                </form>
+
+                {accessError && (
+                  <div className="br-banner br-banner-error" role="alert" style={{ marginTop: '0.5rem' }}>
+                    <span>{accessError}</span>
+                  </div>
+                )}
+              </div>
 
               {shareUpdatedAt && (
                 <p className="br-muted-note" style={{ marginBottom: 0 }}>

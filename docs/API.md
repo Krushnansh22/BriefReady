@@ -16,21 +16,28 @@ For how the analysis is produced, see [ARCHITECTURE.md](ARCHITECTURE.md).
 | Method | Path | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/health` | Public liveness and storage status. |
-| `POST` | `/api/auth/register` | Creates an account and returns a JWT. |
-| `POST` | `/api/auth/login` | Signs in and returns a JWT. |
+| `POST` | `/api/auth/register` | Creates an account with a role and returns a JWT. |
+| `POST` | `/api/auth/login` | Signs in, optionally checking the account role, and returns a JWT. |
 | `GET` | `/api/auth/me` | Returns the authenticated user's profile. |
 | `GET` | `/api/example` | Returns the illustrative client request (JWT required). |
 | `POST` | `/api/analyze` | Runs the full pipeline (JWT required). |
-| `POST` | `/api/settings/test-gemini` | Tests a user-supplied Gemini key/model (JWT required). |
+| `POST` | `/api/settings/models` | Lists every model a Gemini or Groq key can access (JWT required). |
+| `POST` | `/api/settings/test-provider` | Tests a user-supplied Gemini or Groq key/model (JWT required). |
+| `POST` | `/api/settings/test-gemini` | Backwards-compatible Gemini-only key test (JWT required). |
 | `GET`, `POST` | `/api/briefs` | Lists and saves the authenticated user's projects. |
-| `GET`, `PUT` | `/api/briefs/:id` | Restores or updates a versioned project (owner-scoped). |
-| `PATCH` | `/api/briefs/:id/meta` | Updates project name, type, status, tags, or archive state. |
+| `GET`, `PUT` | `/api/briefs/:id` | Restores a project (owner or shared) or updates it (owner only). |
+| `PATCH` | `/api/briefs/:id/meta` | Updates project details, parameters, or workspace preferences. |
+| `GET`, `POST` | `/api/briefs/:id/access` | Lists or grants direct access by email (owner only). |
+| `DELETE` | `/api/briefs/:id/access/:targetUserId` | Revokes a user's shared access (owner only). |
+| `GET`, `POST` | `/api/briefs/:id/feedback` | Lists feedback or adds a text/voice suggestion (owner or shared). |
+| `PATCH` | `/api/briefs/:id/feedback/:feedbackId` | Acknowledges or resolves feedback (owner only). |
 | `POST` | `/api/briefs/:id/versions` | Saves the current project state as a named revision. |
 | `PATCH` | `/api/briefs/:id/versions/:version` | Renames, annotates, pins, or unpins a revision. |
 | `DELETE` | `/api/briefs/:id/versions/:version` | Deletes a guarded non-current revision. |
 | `POST` | `/api/briefs/:id/versions/:version/restore` | Restores a revision as a new current revision. |
 | `POST` | `/api/briefs/:id/share` | Creates, regenerates, or revokes a public share link. |
 | `GET` | `/api/share/:token` | Public sanitized client status view. |
+| `POST` | `/api/share/:token/access` | Records that a signed-in viewer opened a share link. |
 | `POST` | `/api/analyze/recheck` | Re-checks only a pasted client follow-up (JWT required). |
 | `POST` | `/api/voice/transcribe` | Optional server speech-to-text fallback (JWT required). |
 | `DELETE` | `/api/briefs/:id` | Deletes one authenticated user's brief. |
@@ -38,15 +45,15 @@ For how the analysis is produced, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### Authentication
 
-Registration accepts a name of at least two characters, a valid email address, and a password of at least six characters. Email addresses are normalized to lowercase and must be unique.
+Registration accepts a real name of 2–80 characters with at least one letter, a standard email address, a password of at least six characters, and an optional `role` of `client` (default) or `developer`. Email addresses are normalized to lowercase and must be unique.
 
 ```bash
 curl -X POST http://localhost:3001/api/auth/register \
   -H "Content-Type: application/json" \
-  -d '{"name":"John Doe","email":"john@example.com","password":"password123"}'
+  -d '{"name":"Priya Sharma","email":"priya@agency.com","password":"password123","role":"developer"}'
 ```
 
-The successful response contains `{ "token": "...", "user": { ... } }`. Login has the same response shape. Send the token as `Authorization: Bearer <token>` to `/api/auth/me`, `/api/example`, `/api/analyze`, `/api/analyze/recheck`, `/api/voice/transcribe`, `/api/settings/test-gemini`, and the `/api/briefs` routes.
+The successful response contains `{ "token": "...", "user": { ... } }`. Login has the same response shape. When `role` is supplied to login and the stored account is a `client` or `developer`, a mismatch returns `403`; omitting `role` keeps legacy sign-in working. Send the token as `Authorization: Bearer <token>` to `/api/auth/me`, `/api/example`, `/api/analyze`, `/api/analyze/recheck`, `/api/voice/transcribe`, `/api/settings/models`, `/api/settings/test-provider`, `/api/settings/test-gemini`, and the `/api/briefs` routes.
 
 Protected API calls without a valid token return `401`. The browser also redirects unauthenticated visits to `/workspace` and `/briefs` to `/signin`, then returns users to their requested page after sign-in.
 
@@ -54,14 +61,20 @@ Protected API calls without a valid token return `401`. The browser also redirec
 
 | Endpoint | Request | Response |
 | :--- | :--- | :--- |
-| `POST /api/auth/register` | `{ name, email, password }` | `201 { token, user }` |
-| `POST /api/auth/login` | `{ email, password }` | `200 { token, user }` |
+| `POST /api/auth/register` | `{ name, email, password, role? }` | `201 { token, user }` |
+| `POST /api/auth/login` | `{ email, password, role? }` | `200 { token, user }`, or `403` on a role mismatch |
 | `GET /api/auth/me` | Bearer JWT | `200 { user }` |
-| `GET /api/briefs` | Bearer JWT; optional `q`, `type`, `status`, `shared`, `sort`, `limit` | `200 { briefs }` — up to 50 lightweight summaries, newest first |
-| `POST /api/briefs` | `{ projectTitle, rawPrompt, result, userOverrides, assumptionLedger, projectType?, projectStatus?, tags?, note?, autosave? }` | `201 { brief }` (creates v1) |
-| `GET /api/briefs/:id` | Bearer JWT | `200 { brief }` with full `snapshot`, `versions`, and share state |
-| `PUT /api/briefs/:id` | Same body as `POST` | `200 { brief }` (appends a version with a diff; `autosave` refreshes the current draft) |
-| `PATCH /api/briefs/:id/meta` | `{ projectTitle?, projectType?, projectStatus?, tags?, archived? }` | `200 { brief }` |
+| `GET /api/briefs` | Bearer JWT; optional `q`, `type`, `status`, `shared`, `sort`, `limit` | `200 { briefs }` — owned and shared summaries, newest first |
+| `POST /api/briefs` | `{ projectTitle?, rawPrompt, result, userOverrides, assumptionLedger, projectType?, projectStatus?, tags?, note?, autosave? }` | `201 { brief }` (creates v1) |
+| `GET /api/briefs/:id` | Bearer JWT | `200 { brief }` with `isOwner`, `accessRole`, `snapshot`, and `versions` |
+| `PUT /api/briefs/:id` | Same body as `POST` (owner only) | `200 { brief }` (appends a version with a diff; `autosave` refreshes the current draft) |
+| `PATCH /api/briefs/:id/meta` | `{ projectTitle?, projectType?, projectStatus?, tags?, archived?, targetDeadline?, budget?, definitionOfDone?, workspaceSettings? }` | `200 { brief }` |
+| `GET /api/briefs/:id/access` | Bearer JWT (owner only) | `200 { access }` |
+| `POST /api/briefs/:id/access` | `{ email }` (owner only) | `201 { access }`, `404` for an unknown account, or `400` for the owner |
+| `DELETE /api/briefs/:id/access/:targetUserId` | Bearer JWT (owner only) | `200 { access }` |
+| `GET /api/briefs/:id/feedback` | Bearer JWT (owner or shared) | `200 { feedback, isOwner }` |
+| `POST /api/briefs/:id/feedback` | `{ targetSection?, targetItemId?, comment, source? }` (owner or shared) | `201 { feedback }` |
+| `PATCH /api/briefs/:id/feedback/:feedbackId` | `{ status }` (owner only) | `200 { feedback }` |
 | `POST /api/briefs/:id/versions` | `{ label?, note? }` | `201 { brief }` with the new current revision |
 | `PATCH /api/briefs/:id/versions/:version` | `{ label?, note?, pinned? }` | `200 { brief }` |
 | `DELETE /api/briefs/:id/versions/:version` | Bearer JWT | `200 { brief }`, or `400` when deleting the current revision |
@@ -72,7 +85,7 @@ Protected API calls without a valid token return `401`. The browser also redirec
 | `POST /api/voice/transcribe` | `{ audio, mimeType, language? }` (base64 audio, max 5 MB) | `200 { text }`, or `503` when no provider key is configured |
 | `DELETE /api/briefs/:id` | Bearer JWT | `200 { ok: true }`, or `404` if not owned |
 
-Passwords are stored as bcrypt hashes. Tokens are 7-day HS256 JWTs. Every brief operation is scoped to `req.user.id`, so one account cannot read, update, share, or delete another account's briefs.
+Passwords are stored as bcrypt hashes. Tokens are 7-day HS256 JWTs. Every brief write is scoped to `req.user.id`, so one account cannot update, share, or delete another account's briefs. Read access is granted to the owner and to accounts recorded in `sharedWith`; shared readers receive `isOwner: false` and no `shareToken`.
 
 ---
 
@@ -133,14 +146,33 @@ curl http://localhost:3001/api/example \
 
 ---
 
-## POST /api/settings/test-gemini
+## POST /api/settings/models
 
-Validates a user-supplied Gemini API key and model before the browser saves them locally. Requires a Bearer JWT.
-
-### Request body
+Lists every model available to a supplied key so the browser can offer a real model picker. Requires a Bearer JWT.
 
 ```json
 {
+  "provider": "groq",
+  "apiKey": "gsk_..."
+}
+```
+
+| Field | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `provider` | string | No | `gemini` (default) or `groq`. |
+| `apiKey` | string | Yes | Provider API key, at least 10 characters. |
+
+The response is `{ "ok": true, "provider": "groq", "models": [{ "id": "llama-3.3-70b-versatile", "label": "llama-3.3-70b-versatile" }] }`. Gemini results contain only models that support `generateContent`; Groq results exclude audio, embedding, and moderation models.
+
+---
+
+## POST /api/settings/test-provider
+
+Validates a user-supplied Gemini or Groq key and model before the browser saves them locally. Requires a Bearer JWT.
+
+```json
+{
+  "provider": "gemini",
   "apiKey": "AIza...",
   "model": "gemini-2.5-flash"
 }
@@ -148,22 +180,19 @@ Validates a user-supplied Gemini API key and model before the browser saves them
 
 | Field | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
-| `apiKey` | string | Yes | Gemini API key, at least 10 characters. |
-| `model` | string | No | Model ID; defaults to `GEMINI_MODEL` or `gemini-2.5-flash`. |
-
-### Response `200`
-
-```json
-{
-  "ok": true,
-  "model": "gemini-2.5-flash",
-  "message": "Connection verified! Gemini (gemini-2.5-flash) is ready."
-}
-```
+| `provider` | string | No | `gemini` (default) or `groq`. |
+| `apiKey` | string | Yes | Provider API key, at least 10 characters. |
+| `model` | string | No | Model ID; defaults to the provider's environment model. |
 
 Failures return `{ "ok": false, "error": "..." }` with `400` (invalid key/model) or `502` (upstream failure).
 
-> **Per-request keys:** `POST /api/analyze` accepts optional `X-Gemini-API-Key` and `X-Gemini-Model` headers. When present, they override the server's Gemini configuration for that analysis only.
+> **Per-request keys:** `POST /api/analyze` and `/api/analyze/recheck` accept `X-AI-Provider` (`gemini` or `groq`), `X-AI-Model`, and the matching `X-Gemini-API-Key` or `X-Groq-API-Key` header. When present, they route that request to the chosen provider and model; the legacy `X-Gemini-API-Key` / `X-Gemini-Model` pair remains supported.
+
+---
+
+## POST /api/settings/test-gemini (legacy)
+
+Gemini-only alias of `/api/settings/test-provider`. Accepts `{ "apiKey", "model" }` and returns the same response shape.
 
 ---
 
@@ -503,7 +532,7 @@ Expected characteristics:
 
 ### `GET /api/briefs`
 
-Returns up to 50 owner-scoped project summaries: title, a short prompt excerpt, project type/status labels, tags, version tag, domains, counts, `currentVersion`, and share state. Full `snapshot` and `versions` are omitted so the library stays light; fetch a single brief before resuming it.
+Returns up to 50 project summaries visible to the authenticated user: owned projects plus projects in their `sharedWith` list. Each summary includes a human-readable `publicId` (for example `BR-1A2B3C4D`), title, a short prompt excerpt, project type/status labels, tags, version tag, domains, counts, deadline, budget, definition of done, share state, `sharedWith` entries, `sharedCount`, `feedbackCount`, `openFeedback`, workspace settings, `isOwner`, and `accessRole`. Full `snapshot` and `versions` are omitted so the library stays light; fetch a single brief before resuming it.
 
 | Query | Meaning |
 | :--- | :--- |
@@ -516,7 +545,31 @@ Returns up to 50 owner-scoped project summaries: title, a short prompt excerpt, 
 
 ### `PATCH /api/briefs/:id/meta`
 
-Renames a project or updates its `projectType`, `projectStatus`, `tags`, or `archived` flag. Setting `projectStatus: "shared"` is reserved for the share endpoint, which keeps the stored status in sync when a link is created or revoked. Unknown fields, invalid enum values, and tags outside the allowed shape return `400`; a non-owner receives `404`.
+Renames a project or updates its `projectType`, `projectStatus`, `tags`, or `archived` flag. It also accepts `targetDeadline`, `budget`, `definitionOfDone` (mirrored into `userOverrides` so the brief overview treats them as team decisions) and `workspaceSettings` (`allowDeveloperSuggestions`, `allowVoiceFeedback`, `defaultView`). Setting `projectStatus: "shared"` is reserved for the share endpoint, which keeps the stored status in sync when a link is created or revoked. Unknown fields, invalid enum values, and tags outside the allowed shape return `400`; a non-owner receives `404`.
+
+### `GET /api/briefs/:id/access`
+
+Owner-only. Returns `{ access: [{ userId, name, email, role, grantedAt, grantedVia }] }`, deduplicated by account. Entries are added automatically when a signed-in user opens the share link (`grantedVia: "share_link"`) or when the owner grants access directly (`grantedVia: "direct"`).
+
+### `POST /api/briefs/:id/access`
+
+Owner-only. Body `{ email }` grants read access to a registered account. An unknown email returns `404`; granting the owner's own email returns `400`.
+
+### `DELETE /api/briefs/:id/access/:targetUserId`
+
+Owner-only. Removes that account from `sharedWith` and returns the remaining access list.
+
+### `GET /api/briefs/:id/feedback`
+
+Owner or shared reader. Returns `{ feedback, isOwner }`. Each entry contains `id`, `authorId`, `authorName`, `authorRole`, `targetSection`, `targetItemId`, `comment`, `source` (`text` or `voice`), `status` (`open`, `acknowledged`, or `resolved`), and `createdAt`.
+
+### `POST /api/briefs/:id/feedback`
+
+Owner or shared reader. Body `{ targetSection?, targetItemId?, comment, source? }`; empty comments return `400`. The entry is stored on the project and appears on the owner's dashboard.
+
+### `PATCH /api/briefs/:id/feedback/:feedbackId`
+
+Owner-only. Body `{ status }` where status is `open`, `acknowledged`, or `resolved`. Shared readers cannot change feedback status and receive `404`.
 
 ### `POST /api/briefs/:id/versions`
 
@@ -546,7 +599,11 @@ Passing `"autosave": true` marks the revision as a live draft: repeated autosave
 
 ### `GET /api/share/:token`
 
-Public, rate-limited, and read-only. The payload is sanitized: no owner ID, email, password hash, JWT, API keys, or raw prompt. It contains the project title, verified items with client quotes, team decisions, open items, ranked questions, counts, version metadata, ledger, and the latest diff. Revoked or unknown tokens return `404`.
+Public, rate-limited, and read-only. The payload is sanitized: no owner ID, email, password hash, JWT, API keys, raw prompt, access list, or feedback. It contains the project title, verified items with client quotes, team decisions, open items, ranked questions, counts, version metadata, ledger, and the latest diff. Revoked or unknown tokens return `404`. When the request includes a valid Bearer token, the signed-in viewer is recorded in the owner's access list, but the response body stays identical.
+
+### `POST /api/share/:token/access`
+
+Explicit alternative for recording a signed-in share viewer. Requires a Bearer JWT and a valid active token; returns `{ ok: true }` or `404`.
 
 ---
 
@@ -613,6 +670,7 @@ All errors return JSON with an `error` string. The input text is never echoed ba
 | `MONGODB_DB_NAME` | `briefready` | Database name when the URI has no path database. |
 | `PRIMARY_PROVIDER` | `gemini` | Provider order; the other configured provider becomes the fallback. |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | —, `gemini-2.5-flash` | Gemini credentials and model. |
+| `GROQ_API_KEY`, `GROQ_MODEL` | —, `llama-3.3-70b-versatile` | Groq credentials and model. |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | —, `gpt-4o-mini` | OpenAI credentials and model; the key also enables `/api/voice/transcribe` (`whisper-1`). |
 | `MAX_REQUEST_CHARS` | `25000` | Input length limit. Also update `AnalysisInputSchema` if raised. |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Rate-limit window. |

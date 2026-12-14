@@ -3,9 +3,11 @@ import { Link, useParams } from 'react-router-dom';
 import { AlertTriangle, RefreshCw, ShieldCheck } from 'lucide-react';
 import SharedBriefView from '../components/SharedBriefView.jsx';
 import { exportBriefAsPdf, exportBriefAsDocx } from '../utils/exportBrief.js';
+import { useAuth } from '../context/AuthContext.jsx';
 
 export default function SharedStatusPage() {
   const { token } = useParams();
+  const { authToken } = useAuth();
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -15,7 +17,11 @@ export default function SharedStatusPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/share/${encodeURIComponent(token)}`);
+      // Signed-in viewers are recorded for the owner's access list; anonymous
+      // visitors keep the same read-only public response.
+      const res = await fetch(`/api/share/${encodeURIComponent(token)}`, {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined
+      });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'This share link is invalid or has been revoked.');
       setPayload(data.share || null);
@@ -29,22 +35,22 @@ export default function SharedStatusPage() {
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+  }, [token, authToken]);
 
   async function handleExport(kind) {
     if (!payload || exporting) return;
     setExporting(true);
+    const meta = {
+      version: payload.currentVersion,
+      versions: payload.versions,
+      projectTitle: payload.projectTitle,
+      questions: payload.questions
+    };
     try {
       if (kind === 'pdf') {
-        await exportBriefAsPdf(payload, payload.userOverrides, payload.assumptionLedger, {
-          version: payload.currentVersion,
-          questions: payload.questions
-        });
+        await exportBriefAsPdf(payload, payload.userOverrides, payload.assumptionLedger, meta);
       } else {
-        await exportBriefAsDocx(payload, payload.userOverrides, payload.assumptionLedger, {
-          version: payload.currentVersion,
-          questions: payload.questions
-        });
+        await exportBriefAsDocx(payload, payload.userOverrides, payload.assumptionLedger, meta);
       }
     } finally {
       setExporting(false);

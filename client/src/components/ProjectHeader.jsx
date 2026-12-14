@@ -13,7 +13,8 @@ import {
   CheckCircle2,
   CircleDashed,
   UserCheck,
-  Clock
+  Clock,
+  Code2
 } from 'lucide-react';
 
 function statusTone(status = 'draft') {
@@ -37,6 +38,7 @@ function formatUpdated(value) {
  */
 export default function ProjectHeader({
   projectTitle = 'Untitled Project Brief',
+  projectId = '',
   projectTypeLabel = 'General Project',
   versionTag = 'v1',
   projectStatusLabel = 'Draft',
@@ -46,6 +48,8 @@ export default function ProjectHeader({
   savingBrief = false,
   saveLabel = 'Save version',
   questionCount = 0,
+  isOwner = true,
+  accessRole = 'owner',
   onOpenQuestions,
   onShare,
   onSave,
@@ -54,6 +58,7 @@ export default function ProjectHeader({
   onFollowUp,
   onExport,
   onOpenSettings,
+  onOpenDeveloperView,
   onNewRequest
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -70,18 +75,26 @@ export default function ProjectHeader({
           <span className="br-mono-tag">{projectTypeLabel}</span>
           <span className={`br-badge ${statusTone(projectStatus)}`}>{projectStatusLabel}</span>
           <span className="br-badge br-badge-mono">{versionTag}</span>
+          {projectId && <span className="br-badge br-badge-mono">{projectId}</span>}
+          {!isOwner && (
+            <span className="br-badge br-badge-user">
+              Shared · {accessRole === 'developer' ? 'Developer' : 'Client'}
+            </span>
+          )}
         </div>
         <div className="br-project-title-row">
           <h1 className="br-project-title">{projectTitle}</h1>
-          <button
-            type="button"
-            className="br-btn br-btn-sm br-icon-btn"
-            onClick={onOpenSettings}
-            aria-label="Rename or edit project details"
-            title="Edit project details"
-          >
-            <Edit3 size={13} />
-          </button>
+          {isOwner && (
+            <button
+              type="button"
+              className="br-btn br-btn-sm br-icon-btn"
+              onClick={onOpenSettings}
+              aria-label="Rename or edit project details"
+              title="Edit project details"
+            >
+              <Edit3 size={13} />
+            </button>
+          )}
         </div>
         <div className="br-project-meta">
           <span>
@@ -100,22 +113,29 @@ export default function ProjectHeader({
       </div>
 
       <div className="br-project-head-actions">
-        {questionCount > 0 && (
-          <button type="button" className="br-btn br-btn-sm" onClick={onOpenQuestions}>
+        {isOwner && questionCount > 0 && (
+          <button type="button" className="br-btn br-btn-sm br-btn-primary" onClick={onOpenQuestions}>
             <MessageSquareMore size={14} /> Questions ({questionCount})
           </button>
         )}
-        <button type="button" className="br-btn br-btn-sm" onClick={onShare}>
-          <Share2 size={14} /> Share
+        <button type="button" className="br-btn br-btn-sm br-btn-feedback" onClick={onOpenDeveloperView}>
+          <Code2 size={14} /> Developer View
         </button>
-        <button
-          type="button"
-          className="br-btn br-btn-sm br-btn-primary"
-          onClick={onSave}
-          disabled={savingBrief}
-        >
-          <Save size={14} /> {savingBrief ? 'Saving…' : saveLabel}
-        </button>
+        {isOwner && (
+          <button type="button" className="br-btn br-btn-sm br-btn-share" onClick={onShare}>
+            <Share2 size={14} /> Share
+          </button>
+        )}
+        {isOwner && (
+          <button
+            type="button"
+            className="br-btn br-btn-sm br-btn-save"
+            onClick={onSave}
+            disabled={savingBrief}
+          >
+            <Save size={14} /> {savingBrief ? 'Saving…' : saveLabel}
+          </button>
+        )}
         <div className="br-action-menu-wrap">
           <button
             type="button"
@@ -137,12 +157,16 @@ export default function ProjectHeader({
                 onClick={() => setMenuOpen(false)}
               />
               <div className="br-action-menu" role="menu">
-                <button type="button" role="menuitem" onClick={() => run(onFollowUp)}>
-                  <RefreshCw size={14} /> Follow-up re-check
-                </button>
-                <button type="button" role="menuitem" onClick={() => run(onOpenVersions)}>
-                  <History size={14} /> Version history
-                </button>
+                {isOwner && (
+                  <button type="button" role="menuitem" onClick={() => run(onFollowUp)}>
+                    <RefreshCw size={14} /> Follow-up re-check
+                  </button>
+                )}
+                {isOwner && (
+                  <button type="button" role="menuitem" onClick={() => run(onOpenVersions)}>
+                    <History size={14} /> Version history
+                  </button>
+                )}
                 <button type="button" role="menuitem" onClick={() => run(onOpenHistory)}>
                   <History size={14} /> All projects
                 </button>
@@ -155,9 +179,11 @@ export default function ProjectHeader({
                 <button type="button" role="menuitem" onClick={() => run(() => onExport?.('md'))}>
                   <FileDown size={14} /> Export Markdown
                 </button>
-                <button type="button" role="menuitem" onClick={() => run(onOpenSettings)}>
-                  <Settings size={14} /> Project settings
-                </button>
+                {isOwner && (
+                  <button type="button" role="menuitem" onClick={() => run(onOpenSettings)}>
+                    <Settings size={14} /> Project settings
+                  </button>
+                )}
                 <button type="button" role="menuitem" onClick={() => run(onNewRequest)}>
                   <Plus size={14} /> New request
                 </button>

@@ -2,6 +2,77 @@
 
 All notable changes to BriefReady are recorded here. Each bullet states one shipped feature or fix.
 
+## 2026-12-14
+
+### Added
+
+- Added Groq as a second user-selectable AI provider alongside Gemini, with per-request routing by provider and model.
+- Added live provider model discovery so API settings lists every model the supplied Gemini or Groq key can access.
+- Added a stable, human-readable project ID shown in the workspace header and project cards.
+- Added a Documentation page with a sticky left navigation covering workspace, requirements, briefs, sharing, projects, API settings, and verification.
+- Added `client` and `developer` account roles selectable at registration and sign-in, with `client` as the default.
+- Added server-side role validation, role-mismatch sign-in rejection, real-name checks, and standard email checks.
+- Added a shared `sharedWith` access list with name, email, role, grant timestamp, and grant source.
+- Added owner-only direct access grants and revocations by registered email.
+- Added automatic access recording when a signed-in user opens a public share link.
+- Added a dedicated `/project/:id/developer` developer view for owners and shared reviewers.
+- Added a Developer View action to the project header and the Projects page.
+- Added workspace tabs for an in-app developer summary, owner feedback dashboard, and shared access list.
+- Added developer feedback with section targeting and text or voice-transcribed notes.
+- Added owner controls to acknowledge, resolve, and reopen developer feedback.
+- Added feedback and shared-access counts to project cards.
+- Added deadline, budget, definition of done, and workspace preference fields to project settings.
+- Added a tabbed settings dialog for project details, project parameters, and workspace preferences.
+- Added dynamic project title derivation from explicit names, naming patterns, or a concise goal phrase, with repeated words removed and titles kept short.
+- Added a shared descriptive report model that turns the brief into readable prose for PDF, DOCX, Markdown, and the compiled brief.
+- Added a first-page document header showing BriefReady, the project name, version, client, preparation date, project type, domains, delivery model, and verification method.
+- Added access management with role badges and revocation to the share dialog.
+- Added regression tests for roles, access scoping, share recording, and developer feedback.
+- Added report regression tests covering short titles, the seven narrative sections, and successful PDF/DOCX rendering.
+
+### Changed
+
+- Rewrote How It Works as a four-step explanation with three outcome states and a safe-fallback note.
+- Removed visible requirement, question, and component IDs from the workspace, shared brief, developer view, and report exports.
+- Smoothed requirement and project card hover motion with longer eased transitions.
+- Replaced the Guarantees navigation entry and page with Documentation, and redirected `/features` to `/docs`.
+- Routed each analysis to the provider and model selected in API settings.
+- Merged the light direction into one warm-paper and navy-ink palette with semantic action colours: yellow asks, green saves, blue shares, coral opens feedback, and red deletes.
+- Rebuilt PDF, DOCX, and Markdown exports as a black-and-white, table-free report with Times New Roman body text and seven descriptive sections.
+- Named every exported report after its project using `<title> - Project Report` in the heading, running header, footer, and filename.
+- Rewrote scope, deliverables, decisions, and open questions as explanatory paragraphs with client quotes instead of short table cells.
+- Reworked saving and reopening so shared readers get read-only briefs while only owners can mutate a project.
+- Reworked project cards to show ownership, access role, deadline, budget, feedback, and shared-access metadata.
+- Scoped the resume hint to the signed-in account so another user's workspace is never offered.
+- Cleared resume, workspace-session, autosave, and opt-in draft keys on logout.
+- Updated the public share page to send the viewer's token only for access recording while keeping the payload unchanged.
+- Updated workspace settings and project parameters to persist through the existing metadata endpoint.
+- Updated project summaries to include definition of done alongside deadline and budget.
+
+### Fixed
+
+- Fixed Groq reasoning models failing the connection test with an empty response by budgeting reasoning tokens and accepting a valid 200 response with a choice as success.
+- Fixed Groq failures showing a generic message instead of the provider's actual error.
+- Added regression tests for Groq model filtering, reasoning-model verification, and error surfacing.
+- Fixed PDF exports rendering corrupted or spaced-out glyphs for characters such as the rupee sign by sanitising text for the built-in Times font.
+- Fixed uneven PDF page breaks and excess vertical spacing by replacing autotable rows with flowing paragraphs and guarded section headings.
+- Fixed the report heading repeating a truncated project sentence by shortening generated titles and capping stored titles during export.
+- Fixed project summaries dropping the stored definition of done.
+- Fixed shared-access filters for MongoDB ObjectId account IDs.
+- Fixed shared readers being able to trigger workspace autosave or manual saves.
+- Fixed stale resume hints surviving project deletion or revoked access.
+
+### Documentation
+
+- Updated `docs/API.md` with provider model discovery, provider testing, per-request provider headers, Groq configuration, and project IDs.
+- Updated `docs/ARCHITECTURE.md` with the Gemini/Groq provider order, model listing, request headers, and the Documentation page.
+- Updated `README.md` with roles, shared access, developer feedback, workspace preferences, and the current test suite.
+- Updated `docs/API.md` with role-aware auth, access, feedback, share-viewer recording, and workspace parameter fields.
+- Updated `docs/ARCHITECTURE.md` with access control, feedback storage, new routes, tabs, and the access test suite.
+- Updated `docs/Context.md` with the expanded models, endpoint table, frontend tabs, and test counts.
+- Replaced the superseded implementation note with `IMPLEMENTATION_PLAN.md`.
+- Added this release's changelog entries.
+
 ## 2026-12-13
 
 ### Added

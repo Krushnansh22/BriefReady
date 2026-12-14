@@ -1,102 +1,356 @@
 /**
- * Client-side brief export pipeline (PDF, DOCX, Markdown).
+ * Client-side report export pipeline (PDF, DOCX, Markdown).
  *
  * Exports are generated entirely in the browser so they work offline and never
- * leak the raw request to a server. Confirmed requirements keep their verbatim
- * client quote; team decisions are always labelled separately.
+ * leak the raw request to a server. The document is a formal, black-and-white
+ * project report: a header block on the first page, descriptive prose in seven
+ * sections, and no reliance on colour or dense tables.
  */
 
-import {
-  buildClientBriefMarkdown,
-  deriveProjectTitle
-} from './briefHelpers.js';
-import { recomputeBriefState } from '../../../shared/briefState.js';
+import { buildReportData, reportToMarkdown, safeReportFilename } from './reportContent.js';
 
-function clean(value, fallback = '') {
-  return typeof value === 'string' && value.trim() ? value.trim() : fallback;
+const PAGE = {
+  width: 595.28,
+  height: 841.89,
+  margin: 56,
+  bottom: 62
+};
+
+/**
+ * jsPDF's built-in Times font only supports WinAnsi characters. Replace
+ * anything outside that range (for example the rupee sign) so the text is not
+ * rendered as corrupted, spaced-out glyphs.
+ */
+function pdfSafe(value) {
+  return String(value ?? '')
+    .replace(/\u20b9/g, 'INR ')
+    .replace(/[\u2010-\u2015]/g, '-')
+    .replace(/[\u2018\u2019\u201a\u201b]/g, "'")
+    .replace(/[\u201c\u201d\u201e\u201f]/g, '"')
+    .replace(/\u2026/g, '...')
+    .replace(/[\u2022\u25cf]/g, '-')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[^\x09\x0a\x0d\x20-\xff]/g, '');
 }
 
-function safeFilename(title) {
-  return (
-    clean(title, 'BriefReady Brief')
-      .replace(/[^a-z0-9]+/gi, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 60) || 'BriefReady-Brief'
-  );
+function createCursor(doc) {
+  return { doc, y: PAGE.margin };
+}
+
+function addPage(ctx) {
+  ctx.doc.addPage();
+  ctx.y = PAGE.margin;
+}
+
+function ensureSpace(ctx, needed) {
+  if (ctx.y + needed > PAGE.height - PAGE.bottom) addPage(ctx);
+}
+
+function writeBlock(ctx, text, options = {}) {
+  const value = String(text ?? '').trim();
+  if (!value) return;
+  const doc = ctx.doc;
+  const size = options.size || 11;
+  const style = options.style || 'normal';
+  const lineHeight = size * (options.lineHeight || 1.34);
+  const contentWidth = PAGE.width - PAGE.margin * 2;
+  doc.setFont('times', style);
+  doc.setFontSize(size);
+  const lines = doc.splitTextToSize(pdfSafe(value), contentWidth);
+  ctx.y += options.before || 0;
+  lines.forEach((line) => {
+    ensureSpace(ctx, lineHeight);
+    doc.text(line, PAGE.margin, ctx.y);
+    ctx.y += lineHeight;
+  });
+  ctx.y += options.after ?? 7;
+}
+
+function drawRule(ctx, offset = 0, weight = 0.8) {
+  const doc = ctx.doc;
+  doc.setLineWidth(weight);
+  doc.line(PAGE.margin, ctx.y + offset, PAGE.width - PAGE.margin, ctx.y + offset);
+}
+
+function drawFirstPageHeader(ctx, data) {
+  const doc = ctx.doc;
+
+  doc.setFont('times', 'bold');
+  doc.setFontSize(22);
+  doc.text('BriefReady', PAGE.margin, 58);
+
+  drawRule(ctx, 0, 0.9);
+  ctx.y = 92;
+
+  writeBlock(ctx, data.reportTitle, { size: 17, style: 'bold', after: 12, lineHeight: 1.2 });
+
+  const rows = [
+    ['Project', data.title],
+    ['Version', data.versionLabel],
+    ['Client', data.clientName],
+    ['Prepared', data.generatedLabel],
+    ['Project type', data.projectTypeLabel],
+    ['Domains', data.domainsLabel],
+    ['Delivery model', data.deliveryModelLabel],
+    ['Method', data.mode]
+  ];
+
+  const labelWidth = 92;
+  const valueWidth = PAGE.width - PAGE.margin * 2 - labelWidth;
+  rows.forEach(([label, value]) => {
+    const lines = doc.splitTextToSize(pdfSafe(value), valueWidth);
+    doc.setFont('times', 'bold');
+    doc.setFontSize(9.5);
+    doc.text(`${label}:`, PAGE.margin, ctx.y);
+    doc.setFont('times', 'normal');
+    lines.forEach((line, index) => {
+      doc.text(line, PAGE.margin + labelWidth, ctx.y + index * 12);
+    });
+    ctx.y += Math.max(12, lines.length * 12);
+  });
+
+  ctx.y += 8;
+  drawRule(ctx, 0, 0.9);
+  ctx.y += 24;
+}
+
+function renderSection(ctx, number, section) {
+  ensureSpace(ctx, 90);
+  writeBlock(ctx, `${number}. ${section.title}`, {
+    size: 13.5,
+    style: 'bold',
+    before: 4,
+    after: 8
+  });
+
+  section.blocks.forEach((block) => {
+    if (block.heading) {
+      ensureSpace(ctx, 60);
+      writeBlock(ctx, block.heading, {
+        size: 11.5,
+        style: 'bold',
+        before: 3,
+        after: 4
+      });
+    }
+    block.paragraphs.forEach((paragraph) => {
+      writeBlock(ctx, paragraph, { size: 11, after: 7 });
+    });
+  });
+
+  ctx.y += 4;
+}
+
+export async function buildPdf(data) {
+  const { jsPDF } = await import('jspdf');
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  doc.setFont('times', 'normal');
+  doc.setTextColor(0, 0, 0);
+
+  const ctx = createCursor(doc);
+  drawFirstPageHeader(ctx, data);
+  data.sections.forEach((section, index) => renderSection(ctx, index + 1, section));
+
+  const pageCount = doc.getNumberOfPages();
+  for (let page = 1; page <= pageCount; page += 1) {
+    doc.setPage(page);
+    doc.setTextColor(0, 0, 0);
+    doc.setFont('times', 'normal');
+    doc.setFontSize(8);
+    doc.text(
+      pdfSafe(`${data.reportTitle}  |  ${data.clientName}`),
+      PAGE.margin,
+      PAGE.height - 30
+    );
+    doc.text(`Page ${page} of ${pageCount}`, PAGE.width - PAGE.margin, PAGE.height - 30, {
+      align: 'right'
+    });
+
+    if (page > 1) {
+      doc.setFont('times', 'italic');
+      doc.setFontSize(8.5);
+      doc.text(pdfSafe(data.reportTitle), PAGE.margin, 34);
+      doc.setLineWidth(0.4);
+      doc.line(PAGE.margin, 42, PAGE.width - PAGE.margin, 42);
+    }
+  }
+
+  return doc;
+}
+
+export async function buildDocx(data) {
+  const docx = await import('docx');
+  const {
+    Document,
+    Paragraph,
+    TextRun,
+    HeadingLevel,
+    Header,
+    Footer,
+    PageNumber,
+    AlignmentType,
+    BorderStyle
+  } = docx;
+
+  const body = (text, options = {}) =>
+    new Paragraph({
+      alignment: options.alignment,
+      spacing: { after: options.after ?? 140, line: 300 },
+      children: [
+        new TextRun({
+          text,
+          bold: Boolean(options.bold),
+          italics: Boolean(options.italics),
+          font: 'Times New Roman',
+          size: options.size || 22
+        })
+      ]
+    });
+
+  const children = [
+    new Paragraph({
+      spacing: { after: 40 },
+      children: [
+        new TextRun({ text: 'BriefReady', bold: true, font: 'Times New Roman', size: 20 })
+      ]
+    }),
+    new Paragraph({
+      spacing: { after: 120 },
+      children: [
+        new TextRun({ text: data.reportTitle, bold: true, font: 'Times New Roman', size: 36 })
+      ]
+    }),
+    body(`Project: ${data.title}`, { bold: true, size: 22, after: 60 }),
+    body(`Version: ${data.versionLabel}`, { size: 20, after: 40 }),
+    body(`Client: ${data.clientName}`, { size: 20, after: 40 }),
+    body(`Prepared: ${data.generatedLabel}`, { size: 20, after: 40 }),
+    body(`Project type: ${data.projectTypeLabel}    Domains: ${data.domainsLabel}`, {
+      size: 20,
+      after: 40
+    }),
+    body(`Delivery model: ${data.deliveryModelLabel}`, { size: 20, after: 40 }),
+    body(`Method: ${data.mode}`, { size: 20, after: 160 }),
+    new Paragraph({
+      spacing: { after: 260 },
+      border: { bottom: { style: BorderStyle.SINGLE, size: 8, color: '000000' } },
+      children: [new TextRun({ text: '', font: 'Times New Roman', size: 8 })]
+    })
+  ];
+
+  data.sections.forEach((section, index) => {
+    children.push(
+      new Paragraph({
+        heading: HeadingLevel.HEADING_1,
+        spacing: { before: 260, after: 160 },
+        children: [
+          new TextRun({
+            text: `${index + 1}. ${section.title}`,
+            bold: true,
+            font: 'Times New Roman',
+            size: 27
+          })
+        ]
+      })
+    );
+
+    section.blocks.forEach((block) => {
+      if (block.heading) {
+        children.push(
+          new Paragraph({
+            heading: HeadingLevel.HEADING_2,
+            spacing: { before: 180, after: 100 },
+            children: [
+              new TextRun({
+                text: block.heading,
+                bold: true,
+                font: 'Times New Roman',
+                size: 23
+              })
+            ]
+          })
+        );
+      }
+      block.paragraphs.forEach((paragraph) => {
+        children.push(body(paragraph, { size: 22, after: 140 }));
+      });
+    });
+  });
+
+  const header = new Header({
+    children: [
+      new Paragraph({
+        alignment: AlignmentType.RIGHT,
+        children: [
+          new TextRun({
+            text: `BriefReady  |  ${data.reportTitle}`,
+            font: 'Times New Roman',
+            size: 16
+          })
+        ]
+      })
+    ]
+  });
+
+  const footer = new Footer({
+    children: [
+      new Paragraph({
+        alignment: AlignmentType.RIGHT,
+        children: [
+          new TextRun({
+            text: 'Page ',
+            font: 'Times New Roman',
+            size: 16
+          }),
+          new TextRun({
+            children: [PageNumber.CURRENT],
+            font: 'Times New Roman',
+            size: 16
+          }),
+          new TextRun({
+            text: ' of ',
+            font: 'Times New Roman',
+            size: 16
+          }),
+          new TextRun({
+            children: [PageNumber.TOTAL_PAGES],
+            font: 'Times New Roman',
+            size: 16
+          })
+        ]
+      })
+    ]
+  });
+
+  return new Document({
+    styles: {
+      default: {
+        document: {
+          run: { font: 'Times New Roman', size: 22, color: '000000' }
+        }
+      }
+    },
+    sections: [
+      {
+        properties: {},
+        headers: { default: header },
+        footers: { default: footer },
+        children
+      }
+    ]
+  });
 }
 
 export function buildExportDocumentData(result, userOverrides = {}, ledger = [], meta = {}) {
-  const live = recomputeBriefState({ result, userOverrides, assumptionLedger: ledger });
-  const title = clean(userOverrides.projectTitle, deriveProjectTitle(result, userOverrides));
-  const overview = live.brief?.overview || {};
-
-  return {
-    title,
-    generatedAt: new Date().toISOString(),
-    versionLabel: meta.version ? `Version v${meta.version}` : 'Draft for client review',
-    mode: result?.flags?.degradedMode ? 'Rules-only verification' : 'AI-assisted verification',
-    overview: [
-      { label: 'Target deadline', value: overview.targetDeadline?.value || 'To be confirmed', decided: Boolean(userOverrides.targetDeadline) },
-      { label: 'Budget', value: overview.budget?.value || 'To be confirmed', decided: Boolean(userOverrides.budget) },
-      { label: 'Definition of done', value: overview.definitionOfDone?.value || 'To be confirmed', decided: Boolean(userOverrides.definitionOfDone) }
-    ],
-    confirmed: live.confirmedItems
-      .filter((item) => !item.isExclusion && item.category !== 'exclusion')
-      .map((item) => ({ id: item.id, text: item.description, quote: item.evidence?.quote || '' })),
-    exclusions: live.confirmedItems
-      .filter((item) => item.isExclusion || item.category === 'exclusion')
-      .map((item) => ({ id: item.id, text: item.description, quote: item.evidence?.quote || '' })),
-    userConfirmed: live.userConfirmedItems.map((item) => ({
-      id: item.id,
-      text: item.description,
-      reason: item.reasonText || ''
-    })),
-    unclear: live.unclearItems.map((item) => ({
-      id: item.id,
-      text: item.description,
-      reason: item.reasonText || ''
-    })),
-    missing: live.unresolvedMissing.map((gap) => ({
-      id: gap.id,
-      label: gap.label,
-      why: gap.whyItMatters || ''
-    })),
-    resolvedMissing: live.resolvedMissing.map((gap) => gap.label),
-    checklist: {
-      confirmed: [
-        ...(live.deliverablesChecklist?.confirmed || []),
-        ...live.userConfirmedItems.map((item) => ({ id: item.id, text: item.description }))
-      ],
-      pending: [
-        ...(live.deliverablesChecklist?.provisional || []),
-        ...live.unresolvedMissing.map((gap) => ({
-          id: gap.id,
-          text: `Resolve: ${gap.label} (To be confirmed)`
-        }))
-      ]
-    },
-    questions: live.questions.map((question) => ({
-      id: question.displayId,
-      band: question.priorityBand,
-      question: question.question,
-      why: question.whyItMatters
-    })),
-    ledger: (ledger || []).map((entry) => ({
-      field: entry.field || '',
-      value: entry.value || '',
-      reason: entry.reason || '',
-      timestamp: entry.timestamp || ''
-    })),
-    counts: live.counts
-  };
+  return buildReportData(result, userOverrides, ledger, meta);
 }
 
 export function exportBriefAsMarkdown(result, userOverrides = {}, ledger = [], meta = {}) {
-  const markdown = buildClientBriefMarkdown(result, userOverrides, ledger, meta.questions);
-  const title = safeFilename(
-    clean(userOverrides.projectTitle, deriveProjectTitle(result, userOverrides))
+  const data = buildReportData(result, userOverrides, ledger, meta);
+  const markdown = reportToMarkdown(data);
+  downloadBlob(
+    new Blob([markdown], { type: 'text/markdown;charset=utf-8' }),
+    `${safeReportFilename(data.reportTitle)}.md`
   );
-  downloadBlob(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }), `${title}.md`);
   return markdown;
 }
 
@@ -111,292 +365,18 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-function pdfHeader(doc, data) {
-  doc.setFillColor(17, 17, 17);
-  doc.rect(0, 0, doc.internal.pageSize.getWidth(), 74, 'F');
-  doc.setTextColor(232, 255, 71);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(18);
-  doc.text('BriefReady', 40, 32);
-  doc.setTextColor(255, 255, 255);
-  doc.setFontSize(11);
-  doc.text(data.title.slice(0, 90), 40, 52);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.text(
-    `${data.versionLabel} · ${data.mode} · Generated ${new Date(data.generatedAt).toLocaleString()}`,
-    40,
-    66
-  );
-  doc.setTextColor(17, 17, 17);
-}
-
-async function buildPdf(data) {
-  const { jsPDF } = await import('jspdf');
-  const { default: autoTable } = await import('jspdf-autotable');
-  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
-  pdfHeader(doc, data);
-
-  let y = 96;
-  const heading = (label) => {
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(12);
-    doc.text(label, 40, y);
-    y += 8;
-  };
-
-  heading('1. Project overview');
-  autoTable(doc, {
-    startY: y,
-    head: [['Parameter', 'Value', 'Source']],
-    body: data.overview.map((row) => [row.label, row.value, row.decided ? 'Team decided' : 'From request']),
-    theme: 'grid',
-    styles: { fontSize: 8, cellPadding: 4 },
-    headStyles: { fillColor: [17, 17, 17], textColor: [232, 255, 71] },
-    margin: { left: 40, right: 40 }
-  });
-  y = doc.lastAutoTable.finalY + 22;
-
-  heading('2. Confirmed requirements (client wrote)');
-  autoTable(doc, {
-    startY: y,
-    head: [['ID', 'Requirement', 'Client quote']],
-    body:
-      data.confirmed.length > 0
-        ? data.confirmed.map((item) => [item.id, item.text, `“${item.quote}”`])
-        : [['—', 'None confirmed verbatim yet', '—']],
-    theme: 'grid',
-    styles: { fontSize: 8, cellPadding: 4, overflow: 'linebreak' },
-    headStyles: { fillColor: [20, 83, 45], textColor: [255, 255, 255] },
-    margin: { left: 40, right: 40 }
-  });
-  y = doc.lastAutoTable.finalY + 22;
-
-  if (data.exclusions.length > 0) {
-    heading('3. Confirmed exclusions (out of scope)');
-    autoTable(doc, {
-      startY: y,
-      head: [['ID', 'Exclusion', 'Client quote']],
-      body: data.exclusions.map((item) => [item.id, item.text, `“${item.quote}”`]),
-      theme: 'grid',
-      styles: { fontSize: 8, cellPadding: 4, overflow: 'linebreak' },
-      headStyles: { fillColor: [136, 19, 55], textColor: [255, 255, 255] },
-      margin: { left: 40, right: 40 }
-    });
-    y = doc.lastAutoTable.finalY + 22;
-  }
-
-  heading('4. Deliverables checklist');
-  autoTable(doc, {
-    startY: y,
-    head: [['Done', 'Deliverable']],
-    body: [
-      ...data.checklist.confirmed.map((item) => ['[x]', item.text]),
-      ...data.checklist.pending.map((item) => ['[ ]', item.text])
-    ],
-    theme: 'grid',
-    styles: { fontSize: 8, cellPadding: 4, overflow: 'linebreak' },
-    headStyles: { fillColor: [17, 17, 17], textColor: [232, 255, 71] },
-    margin: { left: 40, right: 40 }
-  });
-  y = doc.lastAutoTable.finalY + 22;
-
-  if (data.userConfirmed.length > 0) {
-    heading('5. Decided by team (Assumption Ledger)');
-    autoTable(doc, {
-      startY: y,
-      head: [['ID', 'Decision', 'Reason']],
-      body: data.userConfirmed.map((item) => [item.id, item.text, item.reason]),
-      theme: 'grid',
-      styles: { fontSize: 8, cellPadding: 4, overflow: 'linebreak' },
-      headStyles: { fillColor: [30, 58, 138], textColor: [255, 255, 255] },
-      margin: { left: 40, right: 40 }
-    });
-    y = doc.lastAutoTable.finalY + 22;
-  }
-
-  heading('6. Still open');
-  autoTable(doc, {
-    startY: y,
-    head: [['Type', 'Item', 'Why it matters']],
-    body: [
-      ...data.unclear.map((item) => ['Unclear', item.text, item.reason]),
-      ...data.missing.map((item) => ['Missing', item.label, item.why])
-    ],
-    theme: 'grid',
-    styles: { fontSize: 8, cellPadding: 4, overflow: 'linebreak' },
-    headStyles: { fillColor: [120, 53, 15], textColor: [255, 255, 255] },
-    margin: { left: 40, right: 40 }
-  });
-  y = doc.lastAutoTable.finalY + 22;
-
-  if (data.questions.length > 0) {
-    heading('7. Prioritised questions for the client');
-    autoTable(doc, {
-      startY: y,
-      head: [['#', 'Priority', 'Question', 'Why it matters']],
-      body: data.questions.map((q) => [q.id, q.band, q.question, q.why]),
-      theme: 'grid',
-      styles: { fontSize: 8, cellPadding: 4, overflow: 'linebreak' },
-      headStyles: { fillColor: [17, 17, 17], textColor: [232, 255, 71] },
-      margin: { left: 40, right: 40 }
-    });
-    y = doc.lastAutoTable.finalY + 22;
-  }
-
-  if (data.ledger.length > 0) {
-    heading('8. Assumption Ledger audit trail');
-    autoTable(doc, {
-      startY: y,
-      head: [['Field', 'Value', 'Reason', 'Time']],
-      body: data.ledger.map((entry) => [entry.field, entry.value, entry.reason, entry.timestamp]),
-      theme: 'grid',
-      styles: { fontSize: 8, cellPadding: 4, overflow: 'linebreak' },
-      headStyles: { fillColor: [17, 17, 17], textColor: [232, 255, 71] },
-      margin: { left: 40, right: 40 }
-    });
-  }
-
-  return doc;
-}
-
 export async function exportBriefAsPdf(result, userOverrides = {}, ledger = [], meta = {}) {
-  const data = buildExportDocumentData(result, userOverrides, ledger, meta);
+  const data = buildReportData(result, userOverrides, ledger, meta);
   const doc = await buildPdf(data);
-  doc.save(`${safeFilename(data.title)}.pdf`);
+  doc.save(`${safeReportFilename(data.reportTitle)}.pdf`);
   return data;
 }
 
-async function buildDocx(data) {
-  const docx = await import('docx');
-  const {
-    Document,
-    Packer,
-    Paragraph,
-    TextRun,
-    Table,
-    TableRow,
-    TableCell,
-    WidthType,
-    HeadingLevel,
-    AlignmentType
-  } = docx;
-
-  const heading = (text, level = HeadingLevel.HEADING_1) =>
-    new Paragraph({ text, heading: level, spacing: { before: 240, after: 100 } });
-
-  const body = (text, opts = {}) =>
-    new Paragraph({
-      children: [new TextRun({ text, bold: opts.bold, italics: opts.italics, color: opts.color })],
-      spacing: { after: 60 }
-    });
-
-  const table = (headers, rows) =>
-    new Table({
-      width: { size: 100, type: WidthType.PERCENTAGE },
-      rows: [
-        new TableRow({
-          tableHeader: true,
-          children: headers.map(
-            (header) =>
-              new TableCell({
-                shading: { fill: '111111' },
-                children: [new Paragraph({ children: [new TextRun({ text: header, bold: true, color: 'E8FF47' })] })]
-              })
-          )
-        }),
-        ...rows.map(
-          (row) =>
-            new TableRow({
-              children: row.map(
-                (cell) => new TableCell({ children: [new Paragraph(String(cell ?? ''))] })
-              )
-            })
-        )
-      ]
-    });
-
-  const children = [
-    new Paragraph({
-      children: [new TextRun({ text: 'BriefReady', bold: true, size: 40, color: '111111' })],
-      spacing: { after: 40 }
-    }),
-    new Paragraph({
-      children: [new TextRun({ text: data.title, bold: true, size: 28 })],
-      spacing: { after: 60 }
-    }),
-    body(`${data.versionLabel} · ${data.mode} · Generated ${new Date(data.generatedAt).toLocaleString()}`, {
-      italics: true,
-      color: '6E6B64'
-    }),
-    heading('1. Project overview'),
-    table(['Parameter', 'Value', 'Source'], data.overview.map((row) => [row.label, row.value, row.decided ? 'Team decided' : 'From request'])),
-    heading('2. Confirmed requirements (client wrote)'),
-    table(
-      ['ID', 'Requirement', 'Client quote'],
-      data.confirmed.length > 0
-        ? data.confirmed.map((item) => [item.id, item.text, `“${item.quote}”`])
-        : [['—', 'None confirmed verbatim yet', '—']]
-    )
-  ];
-
-  if (data.exclusions.length > 0) {
-    children.push(heading('3. Confirmed exclusions (out of scope)'));
-    children.push(table(['ID', 'Exclusion', 'Client quote'], data.exclusions.map((item) => [item.id, item.text, `“${item.quote}”`])));
-  }
-
-  children.push(heading('4. Deliverables checklist'));
-  children.push(
-    table(
-      ['Done', 'Deliverable'],
-      [
-        ...data.checklist.confirmed.map((item) => ['[x]', item.text]),
-        ...data.checklist.pending.map((item) => ['[ ]', item.text])
-      ]
-    )
-  );
-
-  if (data.userConfirmed.length > 0) {
-    children.push(heading('5. Decided by team (Assumption Ledger)'));
-    children.push(table(['ID', 'Decision', 'Reason'], data.userConfirmed.map((item) => [item.id, item.text, item.reason])));
-  }
-
-  children.push(heading('6. Still open'));
-  children.push(
-    table(
-      ['Type', 'Item', 'Why it matters'],
-      [
-        ...data.unclear.map((item) => ['Unclear', item.text, item.reason]),
-        ...data.missing.map((item) => ['Missing', item.label, item.why])
-      ]
-    )
-  );
-
-  if (data.questions.length > 0) {
-    children.push(heading('7. Prioritised questions for the client'));
-    children.push(table(['#', 'Priority', 'Question', 'Why'], data.questions.map((q) => [q.id, q.band, q.question, q.why])));
-  }
-
-  if (data.ledger.length > 0) {
-    children.push(heading('8. Assumption Ledger audit trail'));
-    children.push(table(['Field', 'Value', 'Reason', 'Time'], data.ledger.map((entry) => [entry.field, entry.value, entry.reason, entry.timestamp])));
-  }
-
-  children.push(
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { before: 300 },
-      children: [new TextRun({ text: 'Generated by BriefReady — verified facts stay separate from team decisions.', size: 16, color: '6E6B64' })]
-    })
-  );
-
-  return { Document, Packer, doc: new Document({ sections: [{ children }] }) };
-}
-
 export async function exportBriefAsDocx(result, userOverrides = {}, ledger = [], meta = {}) {
-  const data = buildExportDocumentData(result, userOverrides, ledger, meta);
-  const { Packer, doc } = await buildDocx(data);
+  const data = buildReportData(result, userOverrides, ledger, meta);
+  const doc = await buildDocx(data);
+  const { Packer } = await import('docx');
   const blob = await Packer.toBlob(doc);
-  downloadBlob(blob, `${safeFilename(data.title)}.docx`);
+  downloadBlob(blob, `${safeReportFilename(data.reportTitle)}.docx`);
   return data;
 }

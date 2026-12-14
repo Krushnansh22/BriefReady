@@ -20,12 +20,12 @@ export default function Footer() {
             Evidence-grounded requirement intelligence. Zero invented scope.
           </p>
           <div className="br-footer-badges">
-            <span className="br-badge br-badge-confirmed">
+            {/* <span className="br-badge br-badge-confirmed">
               <ShieldCheck size={12} /> 6 Invariants
             </span>
             <span className="br-badge br-badge-user">
               <Lock size={12} /> Zero-Retention
-            </span>
+            </span> */}
           </div>
         </div>
 
@@ -35,7 +35,7 @@ export default function Footer() {
             <li><Link to="/">Overview</Link></li>
             <li><Link to="/workspace">Workspace</Link></li>
             <li><Link to="/how-it-works">How It Works</Link></li>
-            <li><Link to="/features">Guarantees</Link></li>
+            <li><Link to="/docs">Documentation</Link></li>
           </ul>
         </div>
 

@@ -136,51 +136,59 @@ Every candidate passes through sequential demote-only gates:
 - `client/src/utils/briefHelpers.js` recomputes the client-ready Markdown brief and checklist live in the browser when the user makes edits or adds Assumption Ledger entries.
 
 ### 4.4 AI Provider Layer (`server/aiProvider.js`)
-- Supports **Gemini** (`GEMINI_API_KEY`, default model `gemini-2.5-flash`, `.env.example` also references `gemini-4-hydrogen`) and **OpenAI** (`OPENAI_API_KEY`, default `gpt-4o-mini`), ordered by `PRIMARY_PROVIDER` (default `gemini`).
+- Supports **Gemini** (`GEMINI_API_KEY`, default model `gemini-2.5-flash`), **Groq** (`GROQ_API_KEY`, default `llama-3.3-70b-versatile`), and **OpenAI** (`OPENAI_API_KEY`, default `gpt-4o-mini`), ordered by `PRIMARY_PROVIDER` (default `gemini`) with a user-selected provider placed first.
 - All calls run at `temperature: 0`, JSON-Schema structured output, no tools, no browsing, and `PROVIDER_TIMEOUT_MS` (default 45,000 ms).
 - `toGeminiSchema` strips tight JSON Schema bounds (`minLength`, `maxLength`, `minimum`, `maximum`, `minItems`, `maxItems`, `additionalProperties`) for Gemini's FSM compiler while keeping strict Ajv validation on the server.
 - Includes 1 schema-repair retry with Ajv error paths, 429/503 retry/model fallback (`gemini-2.5-flash`), secondary provider failover, and automatic degraded rules-only fallback.
 
 ### 4.5 Authentication & Optional MongoDB Persistence (`server/auth.js`, `server/db.js`, `server/models.js`)
 - **Zero-config fallback:** If `MONGODB_URI` is empty or `NODE_ENV === 'test'`, `server/db.js` falls back to an in-memory store (`memoryUsers`, `memoryBriefs`). A configured but unreachable database fails startup instead of silently losing data. `GET /api/health` reports `storageMode` (`mongodb` | `memory_fallback`) and `persistence` (`mongodb_opt_in` | `memory_opt_in`).
-- **Auth (`server/auth.js`):** Password hashing with `bcryptjs`, 7-day JWTs signed with `JWT_SECRET`. Production startup fails without `JWT_SECRET`; development generates a random per-process secret, so sessions do not survive restarts unless you set one.
+- **Auth (`server/auth.js`):** Password hashing with `bcryptjs`, 7-day JWTs signed with `JWT_SECRET`. Registration validates a real name and standard email and accepts an optional `client` or `developer` role (`client` default); login can enforce that role and returns `403` on a mismatch. `optionalAuth` attaches a signed-in user to public share requests without blocking anonymous visitors. Production startup fails without `JWT_SECRET`; development generates a random per-process secret, so sessions do not survive restarts unless you set one.
 - **Mongoose Models (`server/models.js`):**
-  - `UserModel`: `name`, `email` (unique, lowercase), `passwordHash`, `role` (`user` | `admin`).
-  - `BriefRecordModel`: user-scoped (`userId` indexed) project record (`projectTitle`, `rawPrompt`, `projectType`, `projectStatus`, `tags`, `archived`, `versionLabel`, `domains`, `targetDeadline`, `budget`, `definitionOfDone`, `counts`, `confirmedSummary`, `questions`, `assumptionLedger`, `versions`, share state).
+  - `UserModel`: `name`, `email` (unique, lowercase), `passwordHash`, `role` (`client` | `developer`, plus legacy `user` | `admin`).
+  - `BriefRecordModel`: user-scoped (`userId` indexed) project record (`projectTitle`, `rawPrompt`, `projectType`, `projectStatus`, `tags`, `archived`, `versionLabel`, `domains`, `targetDeadline`, `budget`, `definitionOfDone`, `workspaceSettings`, `counts`, `confirmedSummary`, `questions`, `assumptionLedger`, `versions`, share state, `sharedWith` access list, `developerFeedback`).
 
 ### 4.6 API Endpoints (`server/index.js`)
 | Method | Endpoint | Auth | Purpose |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/health` | No | Service status, `providerConfigured`, `storageMode`, `persistence`. |
 | `GET` | `/api/example` | JWT | Returns illustrative Hearth & Crumb bakery client request. |
-| `POST` | `/api/analyze` | JWT | Runs the 15-step pipeline and returns `AnalysisResult`. Accepts optional `X-Gemini-API-Key` / `X-Gemini-Model` headers. |
-| `POST` | `/api/auth/register` | No | Creates user account and returns `{ token, user }`. |
-| `POST` | `/api/auth/login` | No | Authenticates user and returns `{ token, user }`. |
+| `POST` | `/api/analyze` | JWT | Runs the 15-step pipeline and returns `AnalysisResult`. Accepts optional `X-AI-Provider` / `X-AI-Model` and provider-key headers. |
+| `POST` | `/api/auth/register` | No | Creates a user account with a `client`/`developer` role and returns `{ token, user }`. |
+| `POST` | `/api/auth/login` | No | Authenticates a user, optionally checking the requested role, and returns `{ token, user }`. |
 | `GET` | `/api/auth/me` | JWT | Returns current authenticated user profile. |
-| `POST` | `/api/settings/test-gemini` | JWT | Validates a user-supplied Gemini key/model. |
-| `GET` | `/api/briefs` | JWT | Lists up to 50 owner-scoped project summaries; supports `q`, `type`, `status`, `shared`, `sort`, `limit`. |
+| `POST` | `/api/settings/models` | JWT | Lists the models available to a Gemini or Groq key. |
+| `POST` | `/api/settings/test-provider` | JWT | Validates a user-supplied Gemini or Groq key/model. |
+| `POST` | `/api/settings/test-gemini` | JWT | Legacy Gemini-only key validation. |
+| `GET` | `/api/briefs` | JWT | Lists up to 50 owned or shared project summaries; supports `q`, `type`, `status`, `shared`, `sort`, `limit`. |
 | `POST` | `/api/briefs` | JWT | Saves a versioned project for `req.user.id` (v1). |
-| `GET` | `/api/briefs/:id` | JWT | Restores a full snapshot, versions, and share state (owner-scoped). |
-| `PUT` | `/api/briefs/:id` | JWT | Appends a revision; `autosave: true` refreshes the live draft in place. |
-| `PATCH` | `/api/briefs/:id/meta` | JWT | Renames a project or changes its type, status, tags, or archive flag. |
+| `GET` | `/api/briefs/:id` | JWT | Restores a full snapshot and versions for the owner or a `sharedWith` account. |
+| `PUT` | `/api/briefs/:id` | JWT | Appends a revision (owner only); `autosave: true` refreshes the live draft in place. |
+| `PATCH` | `/api/briefs/:id/meta` | JWT | Updates project details, parameters, or workspace preferences (owner only). |
+| `GET`, `POST` | `/api/briefs/:id/access` | JWT | Lists or grants shared access by registered email (owner only). |
+| `DELETE` | `/api/briefs/:id/access/:targetUserId` | JWT | Revokes a user's shared access (owner only). |
+| `GET`, `POST` | `/api/briefs/:id/feedback` | JWT | Lists feedback or adds a text/voice suggestion (owner or shared). |
+| `PATCH` | `/api/briefs/:id/feedback/:feedbackId` | JWT | Acknowledges, resolves, or reopens feedback (owner only). |
 | `POST` | `/api/briefs/:id/versions` | JWT | Snapshots the current state as a named current revision. |
 | `PATCH` | `/api/briefs/:id/versions/:version` | JWT | Renames, annotates, pins, or unpins a revision. |
 | `DELETE` | `/api/briefs/:id/versions/:version` | JWT | Deletes a guarded non-current revision (`400` for the current one). |
 | `POST` | `/api/briefs/:id/versions/:version/restore` | JWT | Restores a revision as a new current revision. |
 | `POST` | `/api/briefs/:id/share` | JWT | Creates or revokes a sanitized public share link. |
-| `GET` | `/api/share/:token` | No | Public, rate-limited, sanitized client view; `404` when revoked. |
+| `GET` | `/api/share/:token` | No | Public, rate-limited, sanitized client view; records signed-in viewers; `404` when revoked. |
 | `DELETE` | `/api/briefs/:id` | JWT | Deletes a brief owned by `req.user.id` (`404` if not found/not owner). |
 
 ### 4.7 Frontend (`client/src/App.jsx` and `client/src/pages/`)
-- **Routing & Auth:** `App.jsx` hosts the router. Public pages are Home, Features, How It Works, Sign In, and Register; `/workspace` and `/briefs` are protected and redirect unauthenticated visitors to `/signin`. `AuthContext` stores the JWT at `briefready_auth_token_v1`.
+- **Routing & Auth:** `App.jsx` hosts the router. Public pages are Home, Documentation, How It Works, Sign In, Register, and `/share/:token`; `/workspace`, `/briefs`, and `/project/:id/developer` are protected and redirect unauthenticated visitors to `/signin`. `AuthContext` stores the JWT at `briefready_auth_token_v1`; logout clears resume, workspace-session, autosave, and opt-in draft keys.
 - **Input View:** Single textarea, illustrative example loader, pre-analysis external-AI disclosure, opt-in `localStorage` draft toggle (`briefready_optin_draft_v1`), named-stage loading indicator (*"Reading the request… Checking quotes… Finding missing decisions…"*).
-- **Two-Pane Desktop (40/60) & Mobile Segmented View (`WorkspacePage.jsx`):** A stable `ProjectHeader` (name, type, status, tags, version tag, Questions/Share/Save and an overflow menu) sits above the panes, so the layout never shifts with the number of fields.
+- **Two-Pane Desktop (40/60) & Mobile Segmented View (`WorkspacePage.jsx`):** A stable `ProjectHeader` (name, type, status, tags, version tag, Questions/Developer View/Share/Save and an overflow menu) sits above the panes, so the layout never shifts with the number of fields. Shared readers see a “Shared · Client/Developer” badge and no owner-only actions.
   - **Left Pane:** Immutable `originalRequest` with interactive evidence highlighting and scroll-to-span (`Show in request`).
-  - **Right Pane:** 4 tabs — `requirements` (with status filter: all / confirmed / unclear / missing / user_confirmed), `brief` (structured brief + deliverables checklist + raw Markdown toggle), `questions` (≤ 8 ranked questions with dominant factor & priority band), and `ledger` (Assumption Ledger).
+  - **Right Pane:** 7 tabs — `requirements` (with status filter: all / confirmed / unclear / missing / user_confirmed), `brief` (structured brief + deliverables checklist + raw Markdown toggle), `questions` (≤ 8 ranked questions with dominant factor & priority band), `ledger` (Assumption Ledger), `developer` (read-only developer summary + feedback form), `feedback` (owner-only dashboard with open/resolved counts and shared access list), and `client` (exact public share layout preview).
 - **Human Edits & Provenance:** Inline editing/acceptance modal requiring a mandatory reason, creating `user_confirmed` entries and timestamped Assumption Ledger records.
 - **Projects & History UI:** Sign-in / Register pages, API settings modal, Save action, and a project library: a workspace drawer plus a `/briefs` Projects page. Both put search above the resume card and filter by type and status; cards are compact and show type, status, version, and open counts. Full snapshots load only when a project is opened.
-- **Project Management:** `ProjectSettingsModal` edits name, type (Website, Mobile App, UI/UX Design, API/Backend, AI/ML, General), status (draft, in review, shared, archived), and tags. `shared/projectMeta.js` is the single source for labels, normalization, version tags, and summaries.
-- **Voice, Sharing & Versions:** Voice walkthrough bar and dictation with a 7-second no-speech/post-speech silence window that delivers one transcript and says “I did not catch the update.” when silent, inline voice edits, question wizard voice navigation, INR budget ranges with custom amounts, revocable public share page with QR handoff, client-view preview, a version drawer with create/rename/pin/restore/guarded-delete and deterministic diffs, and browser-side PDF/DOCX/Markdown export.
+- **Project Management:** `ProjectSettingsModal` edits name, type (Website, Mobile App, UI/UX Design, API/Backend, AI/ML, General), status (draft, in review, shared, archived), tags, project parameters (deadline, budget, definition of done), and workspace preferences (allow developer suggestions, allow voice feedback, default view). `shared/projectMeta.js` is the single source for labels, normalization, version tags, derived titles, and summaries; `shared/authRules.js` holds role, real-name, and email validation.
+- **Developer View & Feedback:** `/project/:id/developer` (and the workspace Developer View tab) renders a read-only developer-facing brief for owners and shared reviewers, with a feedback panel that accepts text or voice-transcribed suggestions, shows author name/role, and lets the owner acknowledge, resolve, or reopen entries. `ShareModal` manages the access list and revokes access.
+- **Voice, Sharing & Versions:** Voice walkthrough bar and dictation with a 7-second no-speech/post-speech silence window that delivers one transcript and says “I did not catch the update.” when silent, inline voice edits, question wizard voice navigation, INR budget ranges with custom amounts, revocable public share page with QR handoff, client-view preview, a version drawer with create/rename/pin/restore/guarded-delete and deterministic diffs.
+- **Reports:** PDF, DOCX, and Markdown exports share one descriptive report model (`client/src/utils/reportContent.js`). The document is black and white, uses Times New Roman, starts with a BriefReady header block (project, version, client, date, type, domains, delivery model, verification method), and expands every section into prose instead of tables. The heading follows `<title> - Project Report`.
 - **Copy/Export:** Copy buttons for Brief, Checklist, and Questions with a selectable textarea fallback if clipboard access is denied.
 
 ### 4.8 Security & Trust Boundaries
@@ -204,7 +212,7 @@ Every candidate passes through sequential demote-only gates:
 │       │                            # history/version/share/voice UI, 3D hero scene
 │       ├── context/AuthContext.jsx  # JWT session state and auth actions
 │       ├── hooks/useVoiceBrief.js   # STT with silence timers, TTS, MediaRecorder fallback
-│       ├── pages/                   # Home, Features, How It Works, Workspace,
+│       ├── pages/                   # Home, Documentation, How It Works, Workspace,
 │       │                            # Projects, Shared Status, Sign In, Register
 │       ├── styles/neoBrutalism.css  # Neo-brutalist UI and responsive styles
 │       └── utils/                   # Brief compiler, INR budget presets, voice session,
@@ -213,7 +221,7 @@ Every candidate passes through sequential demote-only gates:
 │   ├── index.js                     # Express app factory, security headers, routes, SPA fallback
 │   ├── inputGuard.js                # Ajv input validation, rate limiting, SHA-256 hash, freeze
 │   ├── pipeline.js                  # 15-step pipeline orchestrator
-│   ├── aiProvider.js                # Gemini & OpenAI adapters, repair, retry, fallback
+│   ├── aiProvider.js                # Gemini, Groq & OpenAI adapters, repair, retry, fallback
 │   ├── rulesFallbackExtractor.js    # Deterministic rules-only extractor (degraded mode)
 │   ├── verification/egrv.js         # L0 span, L1 polarity, L3 grounding, ambiguity, rule table
 │   ├── conflictDetector.js          # Typed quantity conflict detector
@@ -241,6 +249,7 @@ Every candidate passes through sequential demote-only gates:
 │   ├── egrv.test.js                 # L0/L1/L2/L3 invariants & demote-only rule table
 │   ├── history.test.js              # Autosaved drafts, summaries, resume state
 │   ├── projects_versions.test.js    # Metadata, filters, revisions, voice timeout timers
+│   ├── access_feedback_roles.test.js # Roles, shared access, feedback, share-view recording
 │   └── voice_version_share.test.js  # Voice intent, diffs, sharing, re-checks
 ├── docs/
 │   ├── API.md
@@ -248,7 +257,7 @@ Every candidate passes through sequential demote-only gates:
 │   └── Context.md                   # This file
 ├── .env.example
 ├── CHANGELOG.md
-├── IMPLEMENTATION.md
+├── IMPLEMENTATION_PLAN.md
 ├── package.json
 ├── server.js                        # Vercel Express entry point
 ├── vercel.json                      # Vercel build/function/SPA config
@@ -279,7 +288,7 @@ Every candidate passes through sequential demote-only gates:
 - `npm test` — Runs `vitest run`.
 
 ### Current Test Status
-Verified via `npm test`: **9 test files passed, 47 tests passed**:
+Verified via `npm test`: **11 test files passed, 56 tests passed**:
 - `tests/egrv.test.js` (8 tests)
 - `tests/api.test.js` (8 tests)
 - `tests/camrd_icqp.test.js` (4 tests)
@@ -289,6 +298,8 @@ Verified via `npm test`: **9 test files passed, 47 tests passed**:
 - `tests/history.test.js` (3 tests)
 - `tests/budget.test.js` (2 tests)
 - `tests/projects_versions.test.js` (9 tests)
+- `tests/access_feedback_roles.test.js` (6 tests)
+- `tests/report_export.test.js` (3 tests)
 
 ---
 
@@ -314,4 +325,4 @@ Verified via `npm test`: **9 test files passed, 47 tests passed**:
    - Streaming stage updates (e.g., SSE) instead of timed loading labels.
    - Shared (Redis) rate limiting for multi-instance deployments.
    - Optional multi-language cue lexicons in `shared/lexicons.js`.
-   - Pluggable AI provider adapters beyond Gemini and OpenAI.
+   - Pluggable AI provider adapters beyond Gemini, Groq, and OpenAI.
