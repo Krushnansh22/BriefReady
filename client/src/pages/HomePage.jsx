@@ -1,4 +1,4 @@
-import React, { lazy, Suspense } from 'react';
+import React from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -9,14 +9,12 @@ import {
   ShieldCheck,
   History,
   Share2,
-  IndianRupee,
   ClipboardPaste,
   ListChecks,
   Send
 } from 'lucide-react';
 
-// `three` is heavy, so the WebGL scene loads after the hero copy paints.
-const HeroScene3D = lazy(() => import('../components/HeroScene3D.jsx'));
+import { SamplePreview } from './SampleBriefPage.jsx';
 
 const STEPS = [
   {
@@ -68,22 +66,21 @@ export default function HomePage() {
         <div className="br-hero-grid">
           <div className="br-hero-copy">
             <div className="br-eyebrow">
-              <ShieldCheck size={14} /> CLIENT BRIEFS, VERIFIED
+              <ShieldCheck size={14} /> FOR FREELANCERS AND SMALL AGENCIES
             </div>
             <h1 className="br-hero-title">
-              Turn a client message into a brief you can <span className="br-highlight-lime">trust.</span>
+              Turn messy client messages into <span className="br-highlight-lime">clear project scope.</span>
             </h1>
             <p className="br-hero-lead">
-              Paste one message and get a clear scope, the open decisions, and the questions worth
-              asking — all grounded in what the client actually said.
+              See what the client asked for, which decisions are still open, and what to ask before you send an estimate. Every confirmed requirement links to the client’s words.
             </p>
 
             <div className="br-hero-ctas">
               <Link to="/workspace" className="br-btn br-btn-primary br-btn-lg">
                 Start a brief <ArrowRight size={16} />
               </Link>
-              <Link to="/how-it-works" className="br-btn br-btn-lg">
-                How it works
+              <Link to="/sample" className="br-btn br-btn-lg">
+                View sample brief
               </Link>
             </div>
 
@@ -97,19 +94,7 @@ export default function HomePage() {
           </div>
 
           <div className="br-hero-visual">
-            <Suspense
-              fallback={
-                <div className="br-hero-3d-shell" aria-hidden="true">
-                  <div className="br-hero-3d-topbar">
-                    <span className="br-mono-tag">PRODUCT PREVIEW</span>
-                    <span className="br-hero-3d-dot" />
-                  </div>
-                  <div className="br-hero-3d-canvas" />
-                </div>
-              }
-            >
-              <HeroScene3D />
-            </Suspense>
+            <SamplePreview />
           </div>
         </div>
       </section>
@@ -159,14 +144,14 @@ export default function HomePage() {
           <div>
             <span className="br-mono-tag">READY WHEN YOU ARE</span>
             <h2>Start your next project with a clear brief.</h2>
-            <p>No credit card. Bring a client message and see the gaps in seconds.</p>
+            <p>Bring a client message and find the gaps before quoting.</p>
           </div>
           <div className="br-cta-actions">
             <Link to="/workspace" className="br-btn br-btn-primary br-btn-lg">
               <Sparkles size={16} /> Start a brief
             </Link>
-            <Link to="/briefs" className="br-btn br-btn-lg">
-              View projects
+            <Link to="/sample" className="br-btn br-btn-lg">
+              View sample brief
             </Link>
           </div>
         </div>

@@ -130,7 +130,8 @@ function shortTitle(value, maxLength = 48, maxWords = 6) {
  */
 function chooseTitle(result, userOverrides, meta) {
   const derived = deriveProjectTitle(result, userOverrides);
-  const stored = shortTitle(clean(meta.projectTitle) || clean(userOverrides.projectTitle));
+  if (clean(meta.projectTitle)) return clean(meta.projectTitle).slice(0, 200);
+  const stored = shortTitle(clean(userOverrides.projectTitle));
   if (!stored) return derived;
   if (stored.split(/\s+/).length <= 6 && stored.length <= 48) return stored;
   return derived;
@@ -432,6 +433,8 @@ export function buildReportData(result, userOverrides = {}, ledger = [], meta = 
     title,
     reportTitle,
     clientName,
+    preparedBy: clean(meta.preparedBy),
+    overview,
     generatedAt,
     generatedLabel: formatDate(generatedAt),
     versionNumber,
@@ -475,6 +478,8 @@ export function buildReportData(result, userOverrides = {}, ledger = [], meta = 
       why: gap.whyItMatters || ''
     })),
     resolvedMissing: live.resolvedMissing.map((gap) => gap.label),
+    verifiedDeliverables: live.deliverablesChecklist?.confirmed || [],
+    provisionalDeliverables: live.deliverablesChecklist?.provisional || [],
     checklist: {
       confirmed: [
         ...(live.deliverablesChecklist?.confirmed || []),
@@ -507,6 +512,7 @@ export function buildReportData(result, userOverrides = {}, ledger = [], meta = 
       why: question.whyItMatters || question.why
     })),
     ledger: (ledger || []).map((entry) => ({
+      source: entry.source || '',
       field: entry.field || '',
       value: entry.value || '',
       reason: entry.reason || '',

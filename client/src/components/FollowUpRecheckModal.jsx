@@ -1,84 +1,101 @@
-import React, { useState } from 'react';
-import { X, MessageSquareMore, RefreshCw, AlertTriangle } from 'lucide-react';
+import ModalFrame from './ModalFrame.jsx';
+import React, { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
 
-export default function FollowUpRecheckModal({ isOpen, onClose, onSubmit, busy = false, error = null, openQuestionCount = 0 }) {
+function ScopePreview({ preview }) {
+  const { base, candidate, diff } = preview;
+  const candidateIds = new Set(candidate.items.map((item) => item.id));
+  const removed = base.items.filter((item) => !candidateIds.has(item.id));
+  const reopened = diff.updated.filter((item) => item.from !== 'unclear' && item.to === 'unclear');
+  const changed = diff.updated.filter((item) => !reopened.includes(item));
+  const previousConflicts = new Set((base.conflicts || []).map((item) =>
+    JSON.stringify([item.itemAId, item.itemBId, item.detailA, item.detailB])));
+  const conflicts = (candidate.conflicts || []).filter((item) =>
+    !previousConflicts.has(JSON.stringify([item.itemAId, item.itemBId, item.detailA, item.detailB])));
+  const priorQuestions = new Set((base.questions || []).map((item) => item.question));
+  const nextQuestions = new Set((candidate.questions || []).map((item) => item.question));
+  const changes = [
+    ['Added', diff.added.map((item) => `${item.text} (${item.status.replaceAll('_', ' ')})`)],
+    ['Reopened', reopened.map((item) => item.text)],
+    ['Updated', changed.map((item) => item.text)],
+    ['Resolved', diff.resolved.filter((item) => candidateIds.has(item.id) || item.from === 'missing').map((item) => item.text)],
+    ['Removed', removed.map((item) => item.description)],
+    ['Questions to ask', [...nextQuestions].filter((question) => !priorQuestions.has(question))],
+    ['Questions no longer listed', [...priorQuestions].filter((question) => !nextQuestions.has(question))],
+    ['New conflicts', [...new Set(conflicts.map((item) => item.question))]],
+    ['Brief fields', diff.fieldChanges.map((item) => `${item.label}: ${item.previous} → ${item.current}`)]
+  ].filter(([, items]) => items.length);
+
+  return (
+    <div className="br-card-body">
+      <p>Review these proposed changes before applying them to the draft.</p>
+      {changes.length === 0 && <p>No changes to scope were found. You can still keep the reply in the brief’s source history.</p>}
+      {changes.map(([label, items]) => (
+        <section key={label}>
+          <h3>{label} ({items.length})</h3>
+          <ul>{items.map((text, index) => <li key={index}>{text}</li>)}</ul>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+export default function FollowUpRecheckModal({
+  isOpen, onClose, onSubmit, busy, error, incomingReply, preview, onApply, onEdit
+}) {
   const [replyText, setReplyText] = useState('');
-  const [localError, setLocalError] = useState(null);
+  useEffect(() => {
+    if (!isOpen) setReplyText('');
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
-  async function handleSubmit(event) {
-    event.preventDefault();
-    if (!replyText.trim()) {
-      setLocalError('Paste or type the client reply before re-checking.');
-      return;
-    }
-    setLocalError(null);
-    const ok = await onSubmit(replyText.trim());
-    if (ok) setReplyText('');
-  }
-
+  const text = incomingReply?.text ?? replyText;
+  const title = preview ? 'Review scope changes' : 'Check a client reply';
   return (
-    <div className="br-modal-backdrop" role="dialog" aria-modal="true" aria-label="Re-check client follow-up">
-      <div className="br-modal" style={{ maxWidth: 640 }}>
+    <ModalFrame label={title} onClose={onClose}>
+      <div className="br-modal" style={{ maxWidth: 660 }}>
         <div className="br-card-header">
-          <div>
-            <span className="br-mono-tag">FOLLOW-UP</span>
-            <strong style={{ display: 'block' }}>
-              <MessageSquareMore size={16} /> Re-check a client reply
-            </strong>
-          </div>
-          <button type="button" className="br-btn br-btn-sm" onClick={onClose} aria-label="Close follow-up window">
+          <h2>{title}</h2>
+          <button type="button" className="br-btn br-btn-sm" onClick={onClose} disabled={busy} aria-label="Close reply review">
             <X size={14} />
           </button>
         </div>
 
-        <form className="br-card-body" onSubmit={handleSubmit}>
-          <p className="br-muted-note" style={{ marginTop: 0 }}>
-            Only the new reply is verified. Existing confirmed facts and ledger entries stay untouched; new statements
-            still need a verbatim quote and all verification gates to become Confirmed.
-          </p>
+        {incomingReply && <div className="br-card-body">
+          <strong>{incomingReply.question}</strong>
+          <p className="br-reply-text">{incomingReply.text}</p>
+          <p className="br-muted-note">Submitted by {incomingReply.authorName}</p>
+        </div>}
 
-          {openQuestionCount > 0 && (
-            <p className="br-muted-note">
-              {openQuestionCount} question{openQuestionCount === 1 ? '' : 's'} remain open. Paste the client&apos;s answer
-              below to re-check it.
-            </p>
-          )}
-
-          <label className="br-field-label" htmlFor="followup-reply">
-            Client reply or follow-up note
-          </label>
-          <textarea
-            id="followup-reply"
-            className="br-textarea"
-            placeholder="e.g. Budget is ₹75,000. We supply all copy and the logo. Launch by 15 April."
-            value={replyText}
-            onChange={(event) => {
-              setReplyText(event.target.value);
-              setLocalError(null);
-            }}
-            maxLength={12000}
-          />
-
-          {(localError || error) && (
-            <div className="br-banner br-banner-error" role="alert" style={{ marginTop: '0.6rem' }}>
-              <AlertTriangle size={15} />
-              <span>{localError || error}</span>
-            </div>
-          )}
-
-          <div className="br-wizard-actions" style={{ marginTop: '0.8rem' }}>
-            <button type="button" className="br-btn br-btn-sm" onClick={onClose} disabled={busy}>
-              Cancel
-            </button>
-            <button type="submit" className="br-btn br-btn-primary" disabled={busy}>
-              {busy ? <RefreshCw size={14} /> : <MessageSquareMore size={14} />}
-              {busy ? 'Re-checking…' : 'Re-check reply'}
-            </button>
+        {preview ? <>
+          <ScopePreview preview={preview} />
+          <div className="br-card-footer br-wizard-actions">
+            <button type="button" className="br-btn" onClick={onEdit}>Back to reply</button>
+            <button type="button" className="br-btn br-btn-primary" onClick={onApply}>Apply to draft</button>
           </div>
-        </form>
+        </> : (
+          <form className="br-card-body" onSubmit={(event) => {
+            event.preventDefault();
+            if (text.trim() && !busy && !incomingReply?.applied) onSubmit(text.trim());
+          }}>
+            {!incomingReply && <>
+              <label className="br-field-label" htmlFor="followup-reply">Client reply</label>
+              <textarea id="followup-reply" className="br-textarea" value={replyText}
+                onChange={(event) => setReplyText(event.target.value)} required maxLength={12000}
+                placeholder="Paste the client’s answer or follow-up message" />
+            </>}
+            {incomingReply?.applied && <p>This answer is already in the saved brief.</p>}
+            {error && <p className="br-banner br-banner-error" role="alert">{error}</p>}
+            <div className="br-wizard-actions">
+              <button type="button" className="br-btn br-btn-sm" onClick={onClose} disabled={busy}>Cancel</button>
+              <button type="submit" className="br-btn br-btn-primary" disabled={busy || !text.trim() || incomingReply?.applied}>
+                {busy ? 'Checking evidence…' : 'Check reply and preview changes'}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
-    </div>
+    </ModalFrame>
   );
 }

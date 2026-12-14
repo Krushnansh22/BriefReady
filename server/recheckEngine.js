@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   resolveSpanL0,
   checkPolarityL1,
@@ -97,8 +98,8 @@ async function classifyText({ text, extraction, degradedMode, providerConfig }) 
  *
  * Runs the deterministic EGRV gates over NEW client reply text only, then
  * re-runs conflict detection, CAMRD, ICQP, and the brief compiler against the
- * merged item set. Previously verified items and every Assumption Ledger entry
- * are preserved untouched — nothing is promoted to `confirmed` without a
+ * merged item set. Existing items retain their source, and conflicts can reopen
+ * them for review. Nothing is promoted to `confirmed` without a
  * verified span in the new text.
  */
 export async function runFollowUpRecheck({
@@ -110,6 +111,7 @@ export async function runFollowUpRecheck({
   if (!result || !Array.isArray(result.items)) {
     throw new Error('A base analysis result with items is required.');
   }
+  const sourceId = randomUUID();
   const followUpText = String(replyText || '').trim();
   if (!followUpText) {
     throw new Error('A client reply is required.');
@@ -138,7 +140,7 @@ export async function runFollowUpRecheck({
     let id = `REQ-R${String(index + 1).padStart(3, '0')}`;
     while (seenIds.has(id)) id = `${id}R`;
     seenIds.add(id);
-    return { ...item, id };
+    return { ...item, id, evidence: { ...item.evidence, sourceId } };
   });
 
   // Deduplicate against items already present in the base analysis.
@@ -152,7 +154,7 @@ export async function runFollowUpRecheck({
     return true;
   });
 
-  const mergedItems = [...result.items, ...novel];
+  const mergedItems = [...result.items.map((item) => ({ ...item })), ...novel];
 
   const conflicts = detectConflicts(mergedItems);
 
@@ -222,7 +224,8 @@ export async function runFollowUpRecheck({
     followUps: [
       ...(Array.isArray(result.followUps) ? result.followUps : []),
       {
-        text: followUpText.slice(0, 4000),
+        id: sourceId,
+        text: followUpText,
         createdAt: new Date().toISOString(),
         newItems: novel.length
       }

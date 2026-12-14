@@ -1,3 +1,4 @@
+import ModalFrame from './ModalFrame.jsx';
 import React, { useMemo, useState } from 'react';
 import {
   X,
@@ -81,12 +82,7 @@ export default function HistoryDrawer({
   })();
 
   return (
-    <div
-      className="br-modal-backdrop br-history-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Workspace history"
-    >
+    <ModalFrame label="Workspace history" onClose={onClose} className="br-history-backdrop">
       <aside className="br-modal br-history-drawer">
         <div className="br-card-header br-history-head">
           <div>
@@ -242,6 +238,6 @@ export default function HistoryDrawer({
           )}
         </div>
       </aside>
-    </div>
+    </ModalFrame>
   );
 }

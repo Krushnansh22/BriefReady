@@ -1,342 +1,237 @@
-/**
- * Client-side report export pipeline (PDF, DOCX, Markdown).
- *
- * Exports are generated entirely in the browser so they work offline and never
- * leak the raw request to a server. The document is a formal, black-and-white
- * project report: a header block on the first page, descriptive prose in seven
- * sections, and no reliance on colour or dense tables.
- */
-
+// PDF and Word share an outline so section order and attribution stay consistent.
 import { buildReportData, reportToMarkdown, safeReportFilename } from './reportContent.js';
 
-const PAGE = {
-  width: 595.28,
-  height: 841.89,
-  margin: 56,
-  bottom: 62
-};
+const INK = '14243D';
+const ACCENT = '254A77';
+const SECONDARY = '46566D';
+const LINE = 'C9D5E3';
+const MARGIN = 52;
 
-/**
- * jsPDF's built-in Times font only supports WinAnsi characters. Replace
- * anything outside that range (for example the rupee sign) so the text is not
- * rendered as corrupted, spaced-out glyphs.
- */
-function pdfSafe(value) {
-  return String(value ?? '')
-    .replace(/\u20b9/g, 'INR ')
-    .replace(/[\u2010-\u2015]/g, '-')
-    .replace(/[\u2018\u2019\u201a\u201b]/g, "'")
-    .replace(/[\u201c\u201d\u201e\u201f]/g, '"')
-    .replace(/\u2026/g, '...')
-    .replace(/[\u2022\u25cf]/g, '-')
-    .replace(/\u00a0/g, ' ')
-    .replace(/[^\x09\x0a\x0d\x20-\xff]/g, '');
+function record(title, ...details) {
+  return { title, detail: details.filter(Boolean).join('\n') };
 }
 
-function createCursor(doc) {
-  return { doc, y: PAGE.margin };
+function label(value) {
+  return String(value || '').replace(/[_-]+/g, ' ');
 }
 
-function addPage(ctx) {
-  ctx.doc.addPage();
-  ctx.y = PAGE.margin;
-}
-
-function ensureSpace(ctx, needed) {
-  if (ctx.y + needed > PAGE.height - PAGE.bottom) addPage(ctx);
-}
-
-function writeBlock(ctx, text, options = {}) {
-  const value = String(text ?? '').trim();
-  if (!value) return;
-  const doc = ctx.doc;
-  const size = options.size || 11;
-  const style = options.style || 'normal';
-  const lineHeight = size * (options.lineHeight || 1.34);
-  const contentWidth = PAGE.width - PAGE.margin * 2;
-  doc.setFont('times', style);
-  doc.setFontSize(size);
-  const lines = doc.splitTextToSize(pdfSafe(value), contentWidth);
-  ctx.y += options.before || 0;
-  lines.forEach((line) => {
-    ensureSpace(ctx, lineHeight);
-    doc.text(line, PAGE.margin, ctx.y);
-    ctx.y += lineHeight;
-  });
-  ctx.y += options.after ?? 7;
-}
-
-function drawRule(ctx, offset = 0, weight = 0.8) {
-  const doc = ctx.doc;
-  doc.setLineWidth(weight);
-  doc.line(PAGE.margin, ctx.y + offset, PAGE.width - PAGE.margin, ctx.y + offset);
-}
-
-function drawFirstPageHeader(ctx, data) {
-  const doc = ctx.doc;
-
-  doc.setFont('times', 'bold');
-  doc.setFontSize(22);
-  doc.text('BriefReady', PAGE.margin, 58);
-
-  drawRule(ctx, 0, 0.9);
-  ctx.y = 92;
-
-  writeBlock(ctx, data.reportTitle, { size: 17, style: 'bold', after: 12, lineHeight: 1.2 });
-
-  const rows = [
-    ['Project', data.title],
-    ['Version', data.versionLabel],
-    ['Client', data.clientName],
-    ['Prepared', data.generatedLabel],
-    ['Project type', data.projectTypeLabel],
-    ['Domains', data.domainsLabel],
-    ['Delivery model', data.deliveryModelLabel],
-    ['Method', data.mode]
+function reportOutline(data) {
+  const scope = (item) => record(item.text, item.quote && `Client evidence: “${item.quote}”`);
+  const deliverable = (item) => record(item.text || item.description, item.quote && `Client evidence: “${item.quote}”`);
+  const parameter = (title, field) => {
+    const value = data.overview[field];
+    if (!value?.value || /^to be confirmed$/i.test(value.value)) return record(title, 'To be confirmed');
+    const source = {
+      user_confirmed: 'Team decision',
+      confirmed: 'Confirmed by client evidence'
+    }[value.status] || 'Pending verification';
+    return record(title, `${value.value} · ${source}`, value.quote && value.status === 'confirmed' && `Client evidence: “${value.quote}”`);
+  };
+  const overview = [
+    parameter('Budget', 'budget'),
+    parameter('Target deadline', 'targetDeadline'),
+    parameter('Acceptance criteria', 'definitionOfDone'),
+    ...data.responsibilities.map((value) => record('Delivery responsibility', value))
   ];
+  const group = (title, entries, empty) => ({ title, entries: entries.length ? entries : [record(empty)] });
 
-  const labelWidth = 92;
-  const valueWidth = PAGE.width - PAGE.margin * 2 - labelWidth;
-  rows.forEach(([label, value]) => {
-    const lines = doc.splitTextToSize(pdfSafe(value), valueWidth);
-    doc.setFont('times', 'bold');
-    doc.setFontSize(9.5);
-    doc.text(`${label}:`, PAGE.margin, ctx.y);
-    doc.setFont('times', 'normal');
-    lines.forEach((line, index) => {
-      doc.text(line, PAGE.margin + labelWidth, ctx.y + index * 12);
-    });
-    ctx.y += Math.max(12, lines.length * 12);
-  });
-
-  ctx.y += 8;
-  drawRule(ctx, 0, 0.9);
-  ctx.y += 24;
+  return [
+    { title: 'Executive summary', groups: [
+      { entries: [
+        record(`${data.counts.confirmed || 0} confirmed · ${data.unclear.length} unclear · ${data.missing.length} missing · ${data.questions.length} open ${data.questions.length === 1 ? 'question' : 'questions'}`,
+          'Working brief for review. Confirmed items are backed by client evidence. Team decisions are recorded separately.')
+      ] },
+      { title: 'Project parameters', entries: overview }
+    ] },
+    { title: 'Scope and exclusions', groups: [
+      group('Confirmed requirements', data.confirmed.map(scope), 'No confirmed requirements recorded.'),
+      group('Out of scope', data.exclusions.map(scope), 'No explicit exclusions recorded.')
+    ] },
+    { title: 'Deliverables and handover', groups: [
+      group('Verified deliverables', data.verifiedDeliverables.map(deliverable), 'No verified deliverables recorded.'),
+      group('Provisional deliverables', data.provisionalDeliverables.map(deliverable), 'No provisional deliverables recorded.')
+    ] },
+    { title: 'Open decisions', groups: [
+      group('Questions for the client', data.questions.map((item, index) =>
+        record(`${index + 1}. ${item.question}`, item.band && `Priority: ${label(item.band)}`, item.why)), 'No open client questions.'),
+      group('Unclear requirements', data.unclear.map((item) => record(item.text, item.reason)), 'No unclear requirements recorded.'),
+      group('Missing information', data.missing.map((item) => record(item.label, item.why)), 'No missing essentials recorded.')
+    ] },
+    { title: 'Team decisions and decision history', groups: [
+      group('Team confirmed', data.userConfirmed.map((item) => record(item.text, item.reason)), 'No team-confirmed requirements recorded.'),
+      group('Decision history', data.ledger.map((entry) => record(
+        [entry.field, entry.value].filter(Boolean).join(' — '),
+        entry.reason,
+        [entry.timestamp, label(entry.source)].filter(Boolean).join(' · ')
+      )), 'No decision history recorded.')
+    ] },
+    { title: 'Planning and document control', groups: [
+      group('Optional considerations', [
+        ...data.considerations.map((item) => record(item.label, item.why)),
+        ...data.suggestions.map((item) => record(item.title, item.question, item.why))
+      ], 'No additional considerations recorded.'),
+      { title: 'Verification', entries: [record(data.mode,
+        data.mode === 'Rules-only verification'
+          ? 'AI verification was unavailable for this brief.'
+          : 'Confirmed requirements cite the client wording used to verify them.',
+        'This report reflects the workspace at the time of export.')] }
+    ] }
+  ];
 }
 
-function renderSection(ctx, number, section) {
-  ensureSpace(ctx, 90);
-  writeBlock(ctx, `${number}. ${section.title}`, {
-    size: 13.5,
-    style: 'bold',
-    before: 4,
-    after: 8
-  });
-
-  section.blocks.forEach((block) => {
-    if (block.heading) {
-      ensureSpace(ctx, 60);
-      writeBlock(ctx, block.heading, {
-        size: 11.5,
-        style: 'bold',
-        before: 3,
-        after: 4
-      });
-    }
-    block.paragraphs.forEach((paragraph) => {
-      writeBlock(ctx, paragraph, { size: 11, after: 7 });
-    });
-  });
-
-  ctx.y += 4;
+function documentMetadata(data) {
+  return [
+    data.versionLabel,
+    data.generatedLabel,
+    data.projectTypeLabel,
+    data.preparedBy && `Prepared by ${data.preparedBy}`,
+    data.clientName !== 'Client' && `Client: ${data.clientName}`
+  ].filter(Boolean).join('  |  ');
 }
 
 export async function buildPdf(data) {
-  const { jsPDF } = await import('jspdf');
-  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
-  doc.setFont('times', 'normal');
-  doc.setTextColor(0, 0, 0);
+  const [{ jsPDF }, { default: regular }, { default: bold }] = await Promise.all([
+    import('jspdf'),
+    import('../assets/report-fonts/Lato-Regular.ttf?inline'),
+    import('../assets/report-fonts/Lato-Bold.ttf?inline')
+  ]);
+  const doc = new jsPDF({ unit: 'pt', format: 'a4', putOnlyUsedFonts: true, compress: true });
+  for (const [style, font] of [['normal', regular], ['bold', bold]]) {
+    doc.addFileToVFS(`Lato-${style}.ttf`, font.split(',')[1]);
+    doc.addFont(`Lato-${style}.ttf`, 'Lato', style);
+  }
+  const width = doc.internal.pageSize.getWidth();
+  const height = doc.internal.pageSize.getHeight();
+  let y = MARGIN + 6;
 
-  const ctx = createCursor(doc);
-  drawFirstPageHeader(ctx, data);
-  data.sections.forEach((section, index) => renderSection(ctx, index + 1, section));
+  function reserve(points) {
+    if (y + points > height - MARGIN - 6) {
+      doc.addPage();
+      y = MARGIN + 6;
+    }
+  }
+
+  function write(value, { size = 10.5, bold = false, color = INK, after = 6, indent = 0 } = {}) {
+    if (!value) return;
+    const lineHeight = size * 1.35;
+    doc.setFont('Lato', bold ? 'bold' : 'normal');
+    doc.setFontSize(size);
+    doc.setTextColor(`#${color}`);
+    const lines = doc.splitTextToSize(value, width - MARGIN * 2 - indent);
+    for (const line of lines) {
+      reserve(lineHeight);
+      doc.text(line, MARGIN + indent, y, { baseline: 'top' });
+      y += lineHeight;
+    }
+    y += after;
+  }
+
+  doc.setProperties({ title: data.reportTitle, creator: 'BriefReady' });
+  write('PROJECT BRIEF', { size: 10, bold: true, color: ACCENT });
+  write(data.title, { size: 26, bold: true, after: 10 });
+  write(documentMetadata(data), { size: 9, color: SECONDARY, after: 18 });
+
+  for (const [index, section] of reportOutline(data).entries()) {
+    reserve(section.groups[0].title ? 88 : 65);
+    doc.setDrawColor(`#${LINE}`);
+    doc.line(MARGIN, y - 7, width - MARGIN, y - 7);
+    write(`${index + 1}. ${section.title}`, { size: 15, bold: true, color: ACCENT, after: 9 });
+
+    for (const group of section.groups) {
+      if (group.title) {
+        reserve(53);
+        write(group.title, { size: 11, bold: true, color: ACCENT });
+      }
+      for (const entry of group.entries) {
+        reserve(entry.detail ? 30 : 15);
+        write(entry.title, { bold: Boolean(entry.detail), after: entry.detail ? 2 : 8 });
+        write(entry.detail, { size: 10, color: SECONDARY, after: 9, indent: 10 });
+      }
+    }
+    y += 13;
+  }
 
   const pageCount = doc.getNumberOfPages();
   for (let page = 1; page <= pageCount; page += 1) {
     doc.setPage(page);
-    doc.setTextColor(0, 0, 0);
-    doc.setFont('times', 'normal');
-    doc.setFontSize(8);
-    doc.text(
-      pdfSafe(`${data.reportTitle}  |  ${data.clientName}`),
-      PAGE.margin,
-      PAGE.height - 30
-    );
-    doc.text(`Page ${page} of ${pageCount}`, PAGE.width - PAGE.margin, PAGE.height - 30, {
-      align: 'right'
-    });
-
-    if (page > 1) {
-      doc.setFont('times', 'italic');
-      doc.setFontSize(8.5);
-      doc.text(pdfSafe(data.reportTitle), PAGE.margin, 34);
-      doc.setLineWidth(0.4);
-      doc.line(PAGE.margin, 42, PAGE.width - PAGE.margin, 42);
-    }
+    doc.setFont('Lato', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(`#${SECONDARY}`);
+    doc.setDrawColor(`#${LINE}`);
+    doc.line(MARGIN, height - 43, width - MARGIN, height - 43);
+    doc.text('BriefReady  |  Project brief', MARGIN, height - 28);
+    doc.text(`Page ${page} of ${pageCount}`, width - MARGIN, height - 28, { align: 'right' });
   }
-
   return doc;
 }
 
 export async function buildDocx(data) {
-  const docx = await import('docx');
-  const {
-    Document,
-    Paragraph,
-    TextRun,
-    HeadingLevel,
-    Header,
-    Footer,
-    PageNumber,
-    AlignmentType,
-    BorderStyle
-  } = docx;
+  const { Document, Paragraph, TextRun, HeadingLevel, Footer, PageNumber, AlignmentType, BorderStyle } = await import('docx');
 
-  const body = (text, options = {}) =>
-    new Paragraph({
-      alignment: options.alignment,
-      spacing: { after: options.after ?? 140, line: 300 },
-      children: [
-        new TextRun({
-          text,
-          bold: Boolean(options.bold),
-          italics: Boolean(options.italics),
-          font: 'Times New Roman',
-          size: options.size || 22
-        })
-      ]
+  function paragraph(value, options = {}) {
+    const lines = String(value).split('\n');
+    return new Paragraph({
+      heading: options.heading,
+      keepNext: options.keepNext,
+      indent: options.indent ? { left: 200 } : undefined,
+      spacing: { before: options.before || 0, after: options.after ?? 120, line: 285 },
+      border: options.rule ? { top: { style: BorderStyle.SINGLE, color: LINE, size: 6, space: 8 } } : undefined,
+      children: lines.map((line, index) => new TextRun({
+        text: line,
+        break: index ? 1 : undefined,
+        font: 'Calibri',
+        color: options.color || INK,
+        size: options.size || 21,
+        bold: Boolean(options.bold)
+      }))
     });
+  }
 
   const children = [
-    new Paragraph({
-      spacing: { after: 40 },
-      children: [
-        new TextRun({ text: 'BriefReady', bold: true, font: 'Times New Roman', size: 20 })
-      ]
-    }),
-    new Paragraph({
-      spacing: { after: 120 },
-      children: [
-        new TextRun({ text: data.reportTitle, bold: true, font: 'Times New Roman', size: 36 })
-      ]
-    }),
-    body(`Project: ${data.title}`, { bold: true, size: 22, after: 60 }),
-    body(`Version: ${data.versionLabel}`, { size: 20, after: 40 }),
-    body(`Client: ${data.clientName}`, { size: 20, after: 40 }),
-    body(`Prepared: ${data.generatedLabel}`, { size: 20, after: 40 }),
-    body(`Project type: ${data.projectTypeLabel}    Domains: ${data.domainsLabel}`, {
-      size: 20,
-      after: 40
-    }),
-    body(`Delivery model: ${data.deliveryModelLabel}`, { size: 20, after: 40 }),
-    body(`Method: ${data.mode}`, { size: 20, after: 160 }),
-    new Paragraph({
-      spacing: { after: 260 },
-      border: { bottom: { style: BorderStyle.SINGLE, size: 8, color: '000000' } },
-      children: [new TextRun({ text: '', font: 'Times New Roman', size: 8 })]
-    })
+    paragraph('PROJECT BRIEF', { size: 20, color: ACCENT, bold: true, keepNext: true }),
+    paragraph(data.title, { heading: HeadingLevel.TITLE, size: 52, bold: true, keepNext: true }),
+    paragraph(documentMetadata(data), { size: 18, color: SECONDARY, after: 300 })
   ];
-
-  data.sections.forEach((section, index) => {
-    children.push(
-      new Paragraph({
-        heading: HeadingLevel.HEADING_1,
-        spacing: { before: 260, after: 160 },
-        children: [
-          new TextRun({
-            text: `${index + 1}. ${section.title}`,
-            bold: true,
-            font: 'Times New Roman',
-            size: 27
-          })
-        ]
-      })
-    );
-
-    section.blocks.forEach((block) => {
-      if (block.heading) {
-        children.push(
-          new Paragraph({
-            heading: HeadingLevel.HEADING_2,
-            spacing: { before: 180, after: 100 },
-            children: [
-              new TextRun({
-                text: block.heading,
-                bold: true,
-                font: 'Times New Roman',
-                size: 23
-              })
-            ]
-          })
-        );
-      }
-      block.paragraphs.forEach((paragraph) => {
-        children.push(body(paragraph, { size: 22, after: 140 }));
+  reportOutline(data).forEach((section, index) => {
+    children.push(paragraph(`${index + 1}. ${section.title}`, {
+      heading: HeadingLevel.HEADING_1, size: 30, color: ACCENT, bold: true,
+      before: 300, keepNext: true, rule: true
+    }));
+    section.groups.forEach((group) => {
+      if (group.title) children.push(paragraph(group.title, {
+        heading: HeadingLevel.HEADING_2, size: 22, color: ACCENT, bold: true,
+        before: 100, keepNext: true
+      }));
+      group.entries.forEach((entry) => {
+        children.push(paragraph(entry.title, {
+          bold: Boolean(entry.detail), keepNext: Boolean(entry.detail), after: entry.detail ? 30 : 120
+        }));
+        if (entry.detail) children.push(paragraph(entry.detail, { color: SECONDARY, indent: true }));
       });
     });
   });
 
-  const header = new Header({
-    children: [
-      new Paragraph({
-        alignment: AlignmentType.RIGHT,
-        children: [
-          new TextRun({
-            text: `BriefReady  |  ${data.reportTitle}`,
-            font: 'Times New Roman',
-            size: 16
-          })
-        ]
-      })
-    ]
-  });
-
-  const footer = new Footer({
-    children: [
-      new Paragraph({
-        alignment: AlignmentType.RIGHT,
-        children: [
-          new TextRun({
-            text: 'Page ',
-            font: 'Times New Roman',
-            size: 16
-          }),
-          new TextRun({
-            children: [PageNumber.CURRENT],
-            font: 'Times New Roman',
-            size: 16
-          }),
-          new TextRun({
-            text: ' of ',
-            font: 'Times New Roman',
-            size: 16
-          }),
-          new TextRun({
-            children: [PageNumber.TOTAL_PAGES],
-            font: 'Times New Roman',
-            size: 16
-          })
-        ]
-      })
-    ]
-  });
-
   return new Document({
-    styles: {
-      default: {
-        document: {
-          run: { font: 'Times New Roman', size: 22, color: '000000' }
+    title: data.reportTitle,
+    creator: 'BriefReady',
+    sections: [{
+      properties: {
+        page: {
+          size: { width: 11906, height: 16838 },
+          margin: { top: 1040, bottom: 1040, left: 1040, right: 1040 }
         }
-      }
-    },
-    sections: [
-      {
-        properties: {},
-        headers: { default: header },
-        footers: { default: footer },
-        children
-      }
-    ]
+      },
+      footers: { default: new Footer({
+        children: [new Paragraph({
+          alignment: AlignmentType.RIGHT,
+          children: [new TextRun({
+            font: 'Calibri', color: SECONDARY, size: 17,
+            children: ['BriefReady  |  Page ', PageNumber.CURRENT, ' of ', PageNumber.TOTAL_PAGES]
+          })]
+        })]
+      }) },
+      children
+    }]
   });
 }
 

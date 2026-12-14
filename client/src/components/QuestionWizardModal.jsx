@@ -1,3 +1,4 @@
+import ModalFrame from './ModalFrame.jsx';
 import React, { useState, useEffect, useMemo } from 'react';
 import { X, ArrowRight, SkipForward, CheckCircle2, HelpCircle, Mic, Volume2, Square, Radio } from 'lucide-react';
 import { useVoiceBrief } from '../hooks/useVoiceBrief.js';
@@ -352,7 +353,7 @@ export default function QuestionWizardModal({
   }
 
   return (
-    <div className="br-modal-backdrop" role="dialog" aria-modal="true" aria-label="Clarify project details">
+    <ModalFrame label="Clarify project details" onClose={onClose}>
       <div className="br-modal br-wizard-modal">
         <div className="br-card-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -602,6 +603,6 @@ export default function QuestionWizardModal({
           </div>
         </form>
       </div>
-    </div>
+    </ModalFrame>
   );
 }

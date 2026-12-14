@@ -97,6 +97,7 @@ const BriefRecordSchema = new mongoose.Schema(
     shareUpdatedAt: { type: String, default: null },
     sharedWith: { type: [SharedAccessSchema], default: [] },
     workspaceSettings: { type: mongoose.Schema.Types.Mixed, default: {} },
+    clientReview: { type: [mongoose.Schema.Types.Mixed], default: [] },
     developerFeedback: { type: [DeveloperFeedbackSchema], default: [] }
   },
   { timestamps: true }

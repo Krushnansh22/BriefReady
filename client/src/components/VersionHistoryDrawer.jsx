@@ -1,3 +1,4 @@
+import ModalFrame from './ModalFrame.jsx';
 import React, { useMemo, useState } from 'react';
 import {
   X,
@@ -91,7 +92,7 @@ export default function VersionHistoryDrawer({
   }
 
   return (
-    <div className="br-modal-backdrop" role="dialog" aria-modal="true" aria-label="Version history">
+    <ModalFrame label="Version history" onClose={onClose}>
       <aside className="br-modal br-version-drawer">
         <div className="br-card-header">
           <div>
@@ -311,6 +312,6 @@ export default function VersionHistoryDrawer({
           )}
         </div>
       </aside>
-    </div>
+    </ModalFrame>
   );
 }
