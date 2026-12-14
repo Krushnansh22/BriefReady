@@ -1,10 +1,10 @@
 # BriefReady
 
-**The brief that shows its receipts.**
+**Turn messy client messages into clear project scope.**
 
 BriefReady is an evidence-grounded AI requirement intelligence system. Paste one client project request and get back an editable **draft brief**, a **deliverables checklist**, and a short list of **prioritised client questions** — where every line marked *confirmed* is backed by a verbatim quotation from the client's own words.
 
-It does not silently invent requirements. If the client never said it, BriefReady says so.
+Open the read-only sample at `/sample` to see a brief and its evidence without signing in.
 
 <p>
   <img alt="Node.js" src="https://img.shields.io/badge/node-%3E%3D18-339933?logo=node.js&logoColor=white" />
@@ -20,6 +20,7 @@ It does not silently invent requirements. If the client never said it, BriefRead
 
 - [The problem](#the-problem)
 - [What BriefReady does](#what-briefready-does)
+- [Reviewing a brief with a client](#reviewing-a-brief-with-a-client)
 - [The four states](#the-four-states)
 - [Core guarantees](#core-guarantees)
 - [Feature highlights](#feature-highlights)
@@ -60,6 +61,15 @@ BriefReady's job is to **separate what the client confirmed, what they said vagu
 | **Classify** | Sorts every item into `Confirmed`, `Unclear`, `Missing`, or `User-confirmed`, each with a machine-readable reason code. |
 | **Decide** | Finds essential decisions the client never made and ranks the questions worth asking, capped at 8. |
 | **Deliver** | Compiles a deterministic brief, a deliverables checklist, and copy-ready client questions. |
+
+## Reviewing a brief with a client
+
+1. In **Workspace**, paste a client message and select **Analyze Request**. **Review scope** opens on items needing review. Use **Show in request** to inspect the original wording or a follow-up quote.
+2. In **Resolve decisions**, copy the ranked questions, record a team decision, or check a client reply.
+3. To collect answers in BriefReady, open **Share brief**, grant direct access by registered client email, and copy the **Private client review** link. Public status links remain read-only and can be previewed before sharing.
+4. Open an answer from **Client review and approvals**, check the evidence, and review the proposed scope changes before applying them to the draft.
+5. When open decisions are resolved, save a named version from **Named versions and history**. The invited client can approve that version. The record includes their name, the version, and the time.
+6. In **Finalize brief**, download a PDF or editable Word report with an executive summary, evidence, deliverables, open questions, and decision history.
 
 ## The four states
 
@@ -111,11 +121,11 @@ These invariants are enforced by deterministic code, not by prompt wording:
 - **Shared access list** — signed-in people who open a share link are recorded with name, email, and role; owners can also grant or revoke access directly by registered email.
 - **Developer view and feedback** — a dedicated `/project/:id/developer` view for owners and shared reviewers, with text or voice-transcribed change suggestions and owner-side acknowledge/resolve controls.
 - **Workspace preferences** — project parameters (deadline, budget, definition of done) and workspace settings (allow suggestions, allow voice feedback, default view) are editable from a tabbed settings dialog.
-- **Formal project reports** — black-and-white Times New Roman PDF, DOCX, and Markdown output with a first-page BriefReady header block and seven descriptive sections covering overview, scope, deliverables, technical context, team decisions, open questions, and document control.
+- **Formal project reports** — PDF and DOCX use a shared outline with numbered sections, page numbers, client evidence, and team decisions. Markdown uses the same brief data.
 - **Live guided questioning** — answering a question suppresses and re-ranks the remaining list immediately; budget questions offer Indian-rupee ranges with a custom amount, and pasted client follow-ups are re-checked only against the new text.
 - **Version history and exports** — each save creates a new revision with a deterministic diff; the brief, checklist, question sheet, and ledger export as formal PDF, DOCX, or Markdown entirely in the browser.
-- **Refresh resilience** — an in-progress analysis is restored from `sessionStorage` for the active tab without ever writing the request to the server.
-- **Responsive workspace** — a two-pane desktop review view and a segmented mobile view.
+- **Refresh resilience** — the active tab restores its draft from `sessionStorage`. Saved projects can be reopened from Projects.
+- **Responsive workspace** — three focused review stages and a collapsible source pane on desktop and mobile.
 
 ## How it works
 
@@ -167,13 +177,13 @@ L2 is never shown the original request, only the verified quotation — so it ca
 
 | Layer | Technology | Why |
 | :--- | :--- | :--- |
-| Frontend | React 19, Vite, react-router-dom, lucide-react, Three.js, react-speech-recognition, easy-speech, compromise, qrcode.react | Routed marketing and workspace UI, offline voice command parsing, read-aloud, and CSP-safe QR handoff. |
+| Frontend | React 19, Vite, react-router-dom, lucide-react, react-speech-recognition, easy-speech, compromise, qrcode.react | Routed marketing and workspace UI, offline voice command parsing, read-aloud, and CSP-safe QR handoff. |
 | Styling | Plain CSS (neo-brutalist design system) | Zero build complexity; status always encoded by icon + label + colour. |
 | Backend | Node.js, Express 4 | Single deployable service that keeps API keys server-side. |
 | Auth & persistence | JWT (`jsonwebtoken`), `bcryptjs`, MongoDB via Mongoose | User-scoped sessions and opt-in saved briefs, with an in-memory fallback for development. |
 | Validation | Ajv + JSON Schema | Strict validation at both the AI boundary and the HTTP boundary. |
 | AI providers | Google Gemini, Groq, and/or OpenAI | JSON-schema structured output at `temperature: 0`, no tools, no browsing. |
-| Exports | `jspdf`, `docx`, `diff` | Deterministic client-side black-and-white PDF and Word reports plus word-level revision diffs. |
+| Exports | `jspdf`, `docx`, `diff` | Deterministic client-side PDF and Word reports plus word-level revision diffs. |
 | Testing | Vitest, Supertest, Testing Library, jsdom | Unit, invariant, pipeline, API, auth, voice-intent, diff, share, and UI tests. |
 
 ## Project structure
@@ -192,14 +202,14 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │       ├── context/            AuthContext (JWT session state and roles)
 │       ├── hooks/              useVoiceBrief (STT, TTS, MediaRecorder fallback)
 │       ├── pages/              Home, Documentation, How It Works, Workspace,
-│       │                       Projects, Developer View, Shared Status, Sign In, Register
+│       │                       Projects, Sample, Client Review, Developer View, Shared Status, Sign In, Register
 │       ├── utils/
 │       │   ├── briefHelpers.js Client-side brief compiler and copy formatters
 │       │   ├── budget.js       INR budget ranges and custom-amount formatting
 │       │   ├── historyGroups.js Deterministic recency buckets and timestamps
 │       │   ├── voiceSession.js Framework-free silence/no-speech session tracker
 │       │   ├── reportContent.js Shared descriptive report model and prose
-│       │   └── exportBrief.js  Black-and-white PDF and DOCX rendering
+│       │   └── exportBrief.js  Browser-based PDF and DOCX rendering
 │       └── styles/
 │           └── neoBrutalism.css
 │
@@ -408,6 +418,8 @@ At least one provider key enables **AI-verified mode**. With multiple provider k
 | `DELETE` | `/api/briefs/:id/versions/:version` | Delete a guarded non-current revision. Requires a Bearer JWT. |
 | `POST` | `/api/briefs/:id/versions/:version/restore` | Restore a revision as a new current revision. Requires a Bearer JWT. |
 | `POST` | `/api/briefs/:id/share` | Create/regenerate or revoke a public share link (owner-scoped). Requires a Bearer JWT. |
+| `GET` | `/api/briefs/:id/share-preview` | Owner-only preview of the saved public view. |
+| `GET`, `POST` | `/api/briefs/:id/client-review` | Owner and directly invited clients can read the review. Invited clients submit replies and version approvals. |
 | `GET` | `/api/share/:token` | Public, rate-limited, sanitized client status view; returns `404` when revoked. |
 | `POST` | `/api/analyze/recheck` | Re-checks only a pasted client reply and merges verified new items. Requires a Bearer JWT. |
 | `POST` | `/api/voice/transcribe` | Optional server speech-to-text fallback when Web Speech is unavailable. Requires a Bearer JWT. |
@@ -432,7 +444,7 @@ BriefReady is built around three zones with different trust levels.
 
 | Zone | Trust | Controls |
 | :--- | :--- | :--- |
-| **Browser** | Untrusted | Holds no API keys or authority. Renders escaped text only (no `dangerouslySetInnerHTML`). Shows a pre-analysis disclosure that the request is sent to an external AI provider. |
+| **Browser** | Untrusted | Holds the current session and any custom AI key in use. Remembering an AI key across reloads is opt-in. Renders escaped text only (no `dangerouslySetInnerHTML`). Shows a pre-analysis disclosure that the request is sent to an external AI provider. |
 | **Express server** | Trusted | The only zone with provider credentials. Enforces size limits, content type, control-character rejection, rate limiting, and request freezing. Never logs request text and never echoes input or stack traces in errors. |
 | **AI provider** | Untrusted output | The client request is delimited as untrusted data inside `<CLIENT_REQUEST>` tags. The model has no tools and no browsing. Every response is schema-validated and gated by deterministic code. |
 
@@ -480,7 +492,6 @@ Tests do not call external AI providers; pipeline tests use `forceDegraded: true
 
 - A reproducibility harness for the synthetic benchmark and public metric results.
 - Optional multi-language cue lexicons.
-- Streaming stage updates instead of timed loading labels.
 - Shared (Redis) rate limiting for multi-instance deployment.
 - Pluggable provider adapters beyond Gemini, Groq, and OpenAI.
 - Accessibility audit to WCAG 2.2 AA with automated checks in CI.
