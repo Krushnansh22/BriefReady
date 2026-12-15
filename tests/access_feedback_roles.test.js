@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../server/index.js';
-import { resetMemoryDb } from '../server/db.js';
+import { resetMemoryDb, seedDemoAccounts } from '../server/db.js';
 import { resetRateLimits } from '../server/inputGuard.js';
-import { EMAIL_REGEX, isRealName } from '../shared/authRules.js';
+import { EMAIL_REGEX, isRealName, DEMO_ACCOUNT, DEMO_CLIENT_ACCOUNT } from '../shared/authRules.js';
 
 const REQUEST_TEXT =
   'We need a bakery website with Home and Contact pages. We do not need a blog. Launch by 15 March.';
@@ -122,13 +122,13 @@ describe('Role-aware registration, login, sharing, and feedback', () => {
     app = createApp();
   });
 
-  it('defaults to client and rejects invalid roles, names, and emails', async () => {
+  it('defaults to developer and rejects invalid roles, names, and emails', async () => {
     const ok = await register(app, {
       name: 'Priya Sharma',
       email: 'priya@agency.com'
     });
     expect(ok.status).toBe(201);
-    expect(ok.body.user.role).toBe('client');
+    expect(ok.body.user.role).toBe('developer');
 
     const developer = await register(app, {
       name: 'Dev Patel',
@@ -156,6 +156,49 @@ describe('Role-aware registration, login, sharing, and feedback', () => {
       email: 'email@invalid'
     });
     expect(badEmail.status).toBe(400);
+  });
+
+  it('seeds working demo developer and demo client accounts', async () => {
+    const seeded = await seedDemoAccounts();
+    expect(seeded.developer?.role).toBe('developer');
+    expect(seeded.client?.role).toBe('client');
+
+    const devLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: DEMO_ACCOUNT.email, password: DEMO_ACCOUNT.password });
+    expect(devLogin.status).toBe(200);
+    expect(devLogin.body.user.role).toBe('developer');
+
+    const clientLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: DEMO_CLIENT_ACCOUNT.email, password: DEMO_CLIENT_ACCOUNT.password });
+    expect(clientLogin.status).toBe(200);
+    expect(clientLogin.body.user.role).toBe('client');
+  });
+
+  it('registers and signs in both developer and client roles', async () => {
+    const dev = await register(app, {
+      name: 'Dev Patel',
+      email: 'dev@studio.com',
+      role: 'developer'
+    });
+    const client = await register(app, {
+      name: 'Cleo Client',
+      email: 'cleo@client.com',
+      role: 'client'
+    });
+    expect(dev.body.user.role).toBe('developer');
+    expect(client.body.user.role).toBe('client');
+
+    const devLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'dev@studio.com', password: 'password123', role: 'developer' });
+    expect(devLogin.status).toBe(200);
+
+    const clientLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'cleo@client.com', password: 'password123', role: 'client' });
+    expect(clientLogin.status).toBe(200);
   });
 
   it('returns 403 when the sign-in role does not match the account role', async () => {
@@ -186,7 +229,7 @@ describe('Role-aware registration, login, sharing, and feedback', () => {
     const owner = await register(app, {
       name: 'Priya Sharma',
       email: 'priya@agency.com',
-      role: 'client'
+      role: 'developer'
     });
     const developer = await register(app, {
       name: 'Dev Patel',
@@ -270,7 +313,7 @@ describe('Role-aware registration, login, sharing, and feedback', () => {
     const owner = await register(app, {
       name: 'Priya Sharma',
       email: 'priya@agency.com',
-      role: 'client'
+      role: 'developer'
     });
     const developer = await register(app, {
       name: 'Dev Patel',
@@ -316,7 +359,7 @@ describe('Role-aware registration, login, sharing, and feedback', () => {
     const owner = await register(app, {
       name: 'Priya Sharma',
       email: 'priya@agency.com',
-      role: 'client'
+      role: 'developer'
     });
     const developer = await register(app, {
       name: 'Dev Patel',

@@ -16,7 +16,7 @@ export default function RegisterPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [role, setRole] = useState('client');
+  const [role, setRole] = useState('developer');
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -112,9 +112,9 @@ export default function RegisterPage() {
                       <Icon size={16} />
                       <strong>{ACCOUNT_ROLE_LABELS[value]}</strong>
                       <span>
-                        {value === 'client'
-                          ? 'Own projects, share links, and feedback'
-                          : 'Review shared projects and suggest changes'}
+                        {value === 'developer'
+                          ? 'Create verified briefs, manage versions, and share client links'
+                          : 'Review shared briefs, answer open questions, and leave feedback'}
                       </span>
                     </button>
                   );

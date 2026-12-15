@@ -2,9 +2,46 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { LogIn, ArrowRight, ShieldCheck, Lock, Briefcase, Code2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
-import { ACCOUNT_ROLES, ACCOUNT_ROLE_LABELS, EMAIL_REGEX } from '../../../shared/authRules.js';
+import { ACCOUNT_ROLES, ACCOUNT_ROLE_LABELS, EMAIL_REGEX, DEMO_ACCOUNT, DEMO_CLIENT_ACCOUNT } from '../../../shared/authRules.js';
 
 const ROLE_ICONS = { client: Briefcase, developer: Code2 };
+
+function DemoAccessCard({ account, label, description, busy, onSignIn, onFill }) {
+  return (
+    <div
+      className="br-demo-card"
+      style={{ marginTop: 12, padding: 14, border: '1px dashed var(--border-strong, #c9c9c9)', borderRadius: 10 }}
+    >
+      <div className="br-card-header-row" style={{ marginBottom: 6 }}>
+        <strong>{label}</strong>
+        <span className="br-mono-tag">DEMO</span>
+      </div>
+      <p className="br-muted-note" style={{ margin: '0 0 8px' }}>{description}</p>
+      <div style={{ fontSize: '0.85rem', marginBottom: 10 }}>
+        <div><strong>Email:</strong> <code>{account.email}</code></div>
+        <div><strong>Password:</strong> <code>{account.password}</code></div>
+      </div>
+      <div className="br-hero-ctas" style={{ gap: 8 }}>
+        <button
+          type="button"
+          className="br-btn br-btn-sm br-btn-primary"
+          onClick={() => onSignIn(account)}
+          disabled={busy}
+        >
+          {busy ? 'Signing in…' : `Sign in as demo ${account.role}`}
+        </button>
+        <button
+          type="button"
+          className="br-btn br-btn-sm"
+          onClick={() => onFill(account)}
+          disabled={busy}
+        >
+          Fill credentials
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export default function SignInPage() {
   const { login, currentUser } = useAuth();
@@ -17,6 +54,30 @@ export default function SignInPage() {
   const [role, setRole] = useState('');
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+
+  function fillDemoCredentials(account = DEMO_ACCOUNT) {
+    setEmail(account.email);
+    setPassword(account.password);
+    setRole('');
+    setError(null);
+  }
+
+  async function handleDemoSignIn(account = DEMO_ACCOUNT) {
+    setError(null);
+    setSubmitting(true);
+    try {
+      await login({ email: account.email, password: account.password });
+      navigate(redirectTo, { replace: true });
+    } catch (err) {
+      fillDemoCredentials(account);
+      setError(
+        err.message ||
+          `The demo ${account.role} account is not seeded on this server. Use the credentials shown to sign in after seeding.`
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -71,6 +132,7 @@ export default function SignInPage() {
               </div>
             </div>
           ) : (
+            <>
             <form onSubmit={handleSubmit} className="br-auth-form">
               <div className="br-card-header-row">
                 <h2><LogIn size={18} /> Sign In</h2>
@@ -119,9 +181,9 @@ export default function SignInPage() {
                       <Icon size={16} />
                       <strong>{ACCOUNT_ROLE_LABELS[value]}</strong>
                       <span>
-                        {value === 'client'
-                          ? 'Manage projects and share links'
-                          : 'Review shared projects and leave feedback'}
+                        {value === 'developer'
+                          ? 'Create verified briefs, manage versions, and share client links'
+                          : 'Review shared briefs, answer open questions, and leave feedback'}
                       </span>
                     </button>
                   );
@@ -150,6 +212,24 @@ export default function SignInPage() {
                 New here? <Link to="/register" state={{ from: redirectTo }}>Create an account</Link>
               </p>
             </form>
+
+            <DemoAccessCard
+              account={DEMO_ACCOUNT}
+              label="Tester / Judge demo — Developer"
+              description="Seeded developer account for creating briefs, versions, and share links."
+              busy={submitting}
+              onSignIn={handleDemoSignIn}
+              onFill={fillDemoCredentials}
+            />
+            <DemoAccessCard
+              account={DEMO_CLIENT_ACCOUNT}
+              label="Tester / Judge demo — Client"
+              description="Seeded client account for reviewing shared briefs and answering open questions."
+              busy={submitting}
+              onSignIn={handleDemoSignIn}
+              onFill={fillDemoCredentials}
+            />
+            </>
           )}
         </div>
       </div>

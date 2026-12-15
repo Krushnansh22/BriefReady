@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
-import { UserModel, BriefRecordModel } from './models.js';
+import { UserModel, BriefRecordModel, ClientRequestModel } from './models.js';
 import { buildVersionRecord, recomputeBriefState } from '../shared/briefState.js';
 import { attachVersionDiffs } from '../shared/briefDiff.js';
+import { DEMO_ACCOUNT, DEMO_CLIENT_ACCOUNT } from '../shared/authRules.js';
 import {
   deriveProjectSummary,
   deriveProjectStatus,
@@ -21,6 +23,7 @@ let mongoConnected = false;
 // Graceful in-memory fallback when MongoDB URI is unavailable (e.g. offline tests)
 const memoryUsers = [];
 const memoryBriefs = [];
+const memoryClientRequests = [];
 
 function getMongoUri() {
   const raw = process.env.MONGODB_URI;
@@ -57,6 +60,7 @@ export async function connectDatabase() {
   }
   if (!uri || process.env.NODE_ENV === 'test') {
     mongoConnected = false;
+    await seedDemoAccounts();
     return { connected: false, mode: 'memory_fallback' };
   }
 
@@ -71,6 +75,7 @@ export async function connectDatabase() {
     mongoConnected = true;
     const activeDb = mongoose.connection?.name;
     console.log(`Connected to MongoDB${activeDb ? ` (database: ${activeDb})` : ''}.`);
+    await seedDemoAccounts();
     return { connected: true, mode: 'mongodb', database: activeDb };
   } catch (err) {
     mongoConnected = false;
@@ -104,7 +109,7 @@ export async function findUserById(id) {
   return safe;
 }
 
-export async function createUser({ name, email, passwordHash, role = 'client' }) {
+export async function createUser({ name, email, passwordHash, role = 'developer' }) {
   const cleanEmail = email.trim().toLowerCase();
   if (mongoConnected) {
     const doc = await UserModel.create({ name: name.trim(), email: cleanEmail, passwordHash, role });
@@ -126,6 +131,37 @@ export async function createUser({ name, email, passwordHash, role = 'client' })
   };
   memoryUsers.push(doc);
   return { _id: doc._id, name: doc.name, email: doc.email, role: doc.role };
+}
+
+/**
+ * Seed one demo account outside production so judges and testers can sign in
+ * from /signin immediately. Idempotent and never touches real users.
+ */
+async function seedDemoAccount(account) {
+  if (!account || process.env.NODE_ENV === 'production') return null;
+  const existing = await findUserByEmail(account.email);
+  if (existing) return existing;
+  try {
+    const passwordHash = await bcrypt.hash(account.password, 10);
+    return await createUser({
+      name: account.name,
+      email: account.email,
+      passwordHash,
+      role: account.role
+    });
+  } catch (err) {
+    if (err?.code === 11000) return findUserByEmail(account.email);
+    return null;
+  }
+}
+
+/**
+ * Seed the demo developer and demo client accounts used by the sign-in page.
+ */
+export async function seedDemoAccounts() {
+  const developer = await seedDemoAccount(DEMO_ACCOUNT);
+  const client = await seedDemoAccount(DEMO_CLIENT_ACCOUNT);
+  return { developer, client };
 }
 
 function buildRecordPayload(payload = {}) {
@@ -211,6 +247,7 @@ export async function saveBriefRecord(userId, payload) {
     shareUpdatedAt: null,
     sharedWith: [],
     workspaceSettings: {},
+    clientResponses: [],
     developerFeedback: [],
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
@@ -237,7 +274,10 @@ function briefWithAccess(brief, userId) {
     accessRole: isOwner ? 'owner' : access?.role || 'viewer'
   };
   delete view.clientReview;
-  if (!isOwner) delete view.shareToken;
+  if (!isOwner) {
+    delete view.shareToken;
+    delete view.clientResponses;
+  }
   return view;
 }
 
@@ -1153,6 +1193,122 @@ export async function getClientReviewRecord(userId, briefId) {
     (String(brief.userId) === String(userId) || hasClientReviewAccess(brief, userId))) || null;
 }
 
+function sanitizeClientAnswer(value) {
+  return String(value || '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    .trim()
+    .slice(0, 2000);
+}
+
+function clientResponseEntry(answer = {}, { respondentName = '', user = null } = {}) {
+  const answerText = sanitizeClientAnswer(answer.answerText);
+  if (!answerText) return null;
+  const name =
+    String(respondentName || user?.name || 'Client').replace(/\s+/g, ' ').trim().slice(0, 80) ||
+    'Client';
+  return {
+    id: `cr_${crypto.randomUUID().slice(0, 12)}`,
+    questionId: String(answer.questionId || '').trim().slice(0, 120),
+    questionText: String(answer.questionText || '').trim().slice(0, 400),
+    answerText,
+    respondentName: name,
+    respondentUserId: user?.id ? String(user.id) : null,
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+    resolvedAt: null
+  };
+}
+
+/**
+ * Store client answers submitted through a public share link. Answers always
+ * start as `pending`; they never promote requirements on their own.
+ */
+export async function addClientResponseByShareToken(
+  token,
+  { answers = [], respondentName = '', user = null } = {}
+) {
+  const brief = await findBriefByShareToken(token);
+  if (!brief || !brief.shareEnabled) return null;
+
+  const entries = (Array.isArray(answers) ? answers : [])
+    .map((answer) => clientResponseEntry(answer, { respondentName, user }))
+    .filter(Boolean)
+    .slice(0, 12);
+  if (entries.length === 0) return { error: 'Enter an answer before sending.' };
+
+  const existing = Array.isArray(brief.clientResponses) ? brief.clientResponses.length : 0;
+  const accepted = entries.slice(0, Math.max(0, 200 - existing));
+  if (accepted.length === 0) {
+    return { error: 'This brief has reached its client reply limit.' };
+  }
+
+  const timestamp = new Date().toISOString();
+  if (mongoConnected) {
+    try {
+      return await BriefRecordModel.findOneAndUpdate(
+        { _id: brief._id, shareEnabled: true },
+        {
+          $push: { clientResponses: { $each: accepted } },
+          $set: { updatedAt: timestamp }
+        },
+        { new: true }
+      ).lean();
+    } catch {
+      return null;
+    }
+  }
+
+  const found = memoryBriefs.find((item) => item._id === brief._id);
+  if (!found) return null;
+  if (!Array.isArray(found.clientResponses)) found.clientResponses = [];
+  found.clientResponses.push(...accepted);
+  found.updatedAt = timestamp;
+  return found;
+}
+
+/**
+ * Owner-only status transition for a client answer: pending → applied or
+ * dismissed. Applying is a developer decision recorded in the Assumption
+ * Ledger; it is never treated as client confirmation.
+ */
+export async function updateClientResponseStatus(userId, briefId, responseId, status) {
+  if (!['pending', 'applied', 'dismissed'].includes(status)) return null;
+  const resolvedAt = status === 'pending' ? null : new Date().toISOString();
+  const timestamp = new Date().toISOString();
+
+  if (mongoConnected) {
+    try {
+      const updated = await BriefRecordModel.findOneAndUpdate(
+        { _id: briefId, userId, 'clientResponses.id': responseId },
+        {
+          $set: {
+            'clientResponses.$.status': status,
+            'clientResponses.$.resolvedAt': resolvedAt,
+            updatedAt: timestamp
+          }
+        },
+        { new: true }
+      ).lean();
+      return updated || null;
+    } catch {
+      return null;
+    }
+  }
+
+  const found = memoryBriefs.find(
+    (brief) => brief._id === briefId && String(brief.userId) === String(userId)
+  );
+  if (!found) return null;
+  const entry = (Array.isArray(found.clientResponses) ? found.clientResponses : []).find(
+    (item) => item.id === responseId
+  );
+  if (!entry) return null;
+  entry.status = status;
+  entry.resolvedAt = resolvedAt;
+  found.updatedAt = timestamp;
+  return found;
+}
+
 export async function saveClientReviewEntry(brief, entry) {
   const maxEntries = 250;
   if (mongoConnected) {
@@ -1182,4 +1338,170 @@ export async function saveClientReviewEntry(brief, entry) {
 export function resetMemoryDb() {
   memoryUsers.length = 0;
   memoryBriefs.length = 0;
+  memoryClientRequests.length = 0;
+}
+
+function normalizeClientRequest(row = {}) {
+  const developers = Array.isArray(row.developers)
+    ? row.developers.map((entry) => ({
+        userId: String(entry?.userId || ''),
+        name: entry?.name || 'Developer',
+        startedAt: entry?.startedAt ? new Date(entry.startedAt).toISOString() : null
+      }))
+    : [];
+  return {
+    id: String(row._id || row.id || ''),
+    projectTitle: row.projectTitle || '',
+    summary: row.summary || '',
+    projectType: row.projectType || 'general',
+    budget: row.budget || '',
+    timeline: row.timeline || '',
+    status: row.status || 'open',
+    clientName: row.clientName || 'Client',
+    clientEmail: row.clientEmail || '',
+    userId: String(row.userId || ''),
+    developers,
+    activeDeveloperCount: developers.length,
+    createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : null,
+    updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null
+  };
+}
+
+/** Public, sanitized projection: no owner id, no email, no developer identities. */
+export function publicClientRequest(row = {}) {
+  const request = normalizeClientRequest(row);
+  return {
+    id: request.id,
+    projectTitle: request.projectTitle,
+    summary: request.summary,
+    projectType: request.projectType,
+    budget: request.budget,
+    timeline: request.timeline,
+    status: request.status,
+    clientName: request.clientName,
+    activeDeveloperCount: request.activeDeveloperCount,
+    createdAt: request.createdAt,
+    updatedAt: request.updatedAt
+  };
+}
+
+export async function createClientRequest(user, payload = {}) {
+  const doc = {
+    userId: user.id,
+    clientName: String(user.name || 'Client').slice(0, 80),
+    clientEmail: String(user.email || '').toLowerCase(),
+    projectTitle: String(payload.projectTitle || '').trim().slice(0, 120),
+    summary: String(payload.summary || '').trim().slice(0, 2000),
+    projectType: payload.projectType || 'general',
+    budget: String(payload.budget || '').trim().slice(0, 120),
+    timeline: String(payload.timeline || '').trim().slice(0, 120),
+    status: 'open'
+  };
+  if (mongoConnected) {
+    const created = await ClientRequestModel.create(doc);
+    return normalizeClientRequest(created.toObject());
+  }
+  const now = new Date().toISOString();
+  const record = {
+    _id: `crq_${crypto.randomUUID().slice(0, 12)}`,
+    ...doc,
+    createdAt: now,
+    updatedAt: now
+  };
+  memoryClientRequests.push(record);
+  return normalizeClientRequest(record);
+}
+
+export async function listClientRequests(filters = {}) {
+  const limit = Math.min(Math.max(Number(filters.limit) || 50, 1), 100);
+  if (mongoConnected) {
+    const query = { status: filters.status || { $ne: 'closed' } };
+    const docs = await ClientRequestModel.find(query).sort({ createdAt: -1 }).limit(limit).lean();
+    return docs.map(publicClientRequest);
+  }
+  return memoryClientRequests
+    .filter((row) => (filters.status ? row.status === filters.status : row.status !== 'closed'))
+    .slice()
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, limit)
+    .map(publicClientRequest);
+}
+
+export async function getClientRequest(id) {
+  if (mongoConnected) {
+    if (!mongoose.isValidObjectId(id)) return null;
+    const doc = await ClientRequestModel.findById(id).lean();
+    return doc ? publicClientRequest(doc) : null;
+  }
+  const found = memoryClientRequests.find((row) => row._id === id);
+  return found ? publicClientRequest(found) : null;
+}
+
+export async function listClientRequestsByUser(userId) {
+  if (mongoConnected) {
+    const docs = await ClientRequestModel.find({ userId })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+    return docs.map(normalizeClientRequest);
+  }
+  return memoryClientRequests
+    .filter((row) => String(row.userId) === String(userId))
+    .slice()
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .map(normalizeClientRequest);
+}
+
+export async function deleteClientRequest(userId, id) {
+  if (mongoConnected) {
+    if (!mongoose.isValidObjectId(id)) return false;
+    const res = await ClientRequestModel.deleteOne({ _id: id, userId });
+    return res.deletedCount > 0;
+  }
+  const index = memoryClientRequests.findIndex(
+    (row) => row._id === id && String(row.userId) === String(userId)
+  );
+  if (index === -1) return false;
+  memoryClientRequests.splice(index, 1);
+  return true;
+}
+
+/**
+ * Mark a developer as active on a public client request. Idempotent: a developer
+ * who starts the same request twice is counted once. Public output exposes only
+ * the aggregate count, never developer identities.
+ */
+export async function startClientRequestWork(user, id) {
+  const entry = {
+    userId: user.id,
+    name: String(user.name || 'Developer').slice(0, 80),
+    startedAt: new Date()
+  };
+  if (mongoConnected) {
+    if (!mongoose.isValidObjectId(id)) return null;
+    let doc = await ClientRequestModel.findOneAndUpdate(
+      {
+        _id: id,
+        status: { $ne: 'closed' },
+        'developers.userId': { $ne: user.id }
+      },
+      { $push: { developers: entry }, $set: { status: 'in_progress' } },
+      { new: true }
+    ).lean();
+    if (!doc) {
+      doc = await ClientRequestModel.findOne({ _id: id, status: { $ne: 'closed' } }).lean();
+    }
+    return doc ? publicClientRequest(doc) : null;
+  }
+
+  const found = memoryClientRequests.find((row) => row._id === id && row.status !== 'closed');
+  if (!found) return null;
+  if (!Array.isArray(found.developers)) found.developers = [];
+  const already = found.developers.some((dev) => String(dev.userId) === String(user.id));
+  if (!already) {
+    found.developers.push({ ...entry, startedAt: entry.startedAt.toISOString() });
+    found.status = 'in_progress';
+    found.updatedAt = new Date().toISOString();
+  }
+  return publicClientRequest(found);
 }

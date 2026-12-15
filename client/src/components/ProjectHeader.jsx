@@ -121,14 +121,14 @@ export default function ProjectHeader({
           </button>
         )}
         {isOwner && (
-          <button type="button" className={`br-btn br-btn-sm ${finalizing ? 'br-btn-primary' : ''}`} onClick={onShare}>
+          <button type="button" className={`br-btn br-btn-sm ${finalizing ? 'br-btn-primary' : 'br-btn-share'}`} onClick={onShare}>
             <Share2 size={14} /> Share brief
           </button>
         )}
         {isOwner && (
           <button
             type="button"
-            className="br-btn br-btn-sm"
+            className="br-btn br-btn-sm br-btn-save"
             onClick={onSave}
             disabled={savingBrief}
           >

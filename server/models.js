@@ -5,7 +5,7 @@ const UserSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true, maxlength: 80 },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 160 },
     passwordHash: { type: String, required: true },
-    role: { type: String, enum: ['client', 'developer', 'user', 'admin'], default: 'client' }
+    role: { type: String, enum: ['client', 'developer', 'user', 'admin'], default: 'developer' }
   },
   { timestamps: true }
 );
@@ -34,6 +34,25 @@ const DeveloperFeedbackSchema = new mongoose.Schema(
     source: { type: String, enum: ['text', 'voice'], default: 'text' },
     status: { type: String, enum: ['open', 'acknowledged', 'resolved'], default: 'open' },
     createdAt: { type: String, required: true }
+  },
+  { _id: false }
+);
+
+const ClientResponseSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true },
+    questionId: { type: String, required: true },
+    questionText: { type: String, default: '' },
+    answerText: { type: String, required: true },
+    respondentName: { type: String, default: 'Client' },
+    respondentUserId: { type: String, default: null },
+    status: {
+      type: String,
+      enum: ['pending', 'applied', 'dismissed'],
+      default: 'pending'
+    },
+    createdAt: { type: String, required: true },
+    resolvedAt: { type: String, default: null }
   },
   { _id: false }
 );
@@ -98,7 +117,49 @@ const BriefRecordSchema = new mongoose.Schema(
     sharedWith: { type: [SharedAccessSchema], default: [] },
     workspaceSettings: { type: mongoose.Schema.Types.Mixed, default: {} },
     clientReview: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    clientResponses: { type: [ClientResponseSchema], default: [] },
     developerFeedback: { type: [DeveloperFeedbackSchema], default: [] }
+  },
+  { timestamps: true }
+);
+
+/**
+ * A lightweight project request posted by a client. Clients cannot create full
+ * analysed briefs; instead they describe what they want built so developers can
+ * browse the public request board.
+ */
+const ClientRequestSchema = new mongoose.Schema(
+  {
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    clientName: { type: String, required: true, trim: true, maxlength: 80 },
+    clientEmail: { type: String, required: true, lowercase: true, trim: true, maxlength: 160 },
+    projectTitle: { type: String, required: true, trim: true, maxlength: 120 },
+    summary: { type: String, required: true, trim: true, maxlength: 2000 },
+    projectType: {
+      type: String,
+      enum: ['website', 'mobile_app', 'ui_ux_design', 'api_backend', 'ai_ml', 'general'],
+      default: 'general',
+      index: true
+    },
+    budget: { type: String, default: '', maxlength: 120 },
+    timeline: { type: String, default: '', maxlength: 120 },
+    status: {
+      type: String,
+      enum: ['open', 'in_progress', 'closed'],
+      default: 'open',
+      index: true
+    },
+    developers: {
+      type: [
+        {
+          _id: false,
+          userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+          name: { type: String, default: 'Developer', maxlength: 80 },
+          startedAt: { type: Date, default: Date.now }
+        }
+      ],
+      default: []
+    }
   },
   { timestamps: true }
 );
@@ -106,3 +167,5 @@ const BriefRecordSchema = new mongoose.Schema(
 export const UserModel = mongoose.models.User || mongoose.model('User', UserSchema);
 export const BriefRecordModel =
   mongoose.models.BriefRecord || mongoose.model('BriefRecord', BriefRecordSchema);
+export const ClientRequestModel =
+  mongoose.models.ClientRequest || mongoose.model('ClientRequest', ClientRequestSchema);

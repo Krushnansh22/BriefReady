@@ -246,7 +246,8 @@ export function buildSharePayload({
   projectTitle = '',
   versions = [],
   currentVersion = 1,
-  shareUpdatedAt = null
+  shareUpdatedAt = null,
+  clientResponses = []
 } = {}) {
   const live = recomputeBriefState({ result, userOverrides, assumptionLedger });
   const sanitizedVersions = asArray(versions).map((version) => ({
@@ -259,6 +260,20 @@ export function buildSharePayload({
     counts: version.counts || {},
     diffFromPrevious: version.diffFromPrevious || null
   }));
+
+  // Client replies are shown back to the client, but internal identities,
+  // emails, and internal statuses beyond the public three-state are stripped.
+  const sanitizedResponses = asArray(clientResponses)
+    .filter((response) => response && response.status !== 'dismissed')
+    .map((response) => ({
+      id: String(response.id || ''),
+      questionId: String(response.questionId || ''),
+      questionText: cleanString(response.questionText).slice(0, 400),
+      answerText: cleanString(response.answerText).slice(0, 2000),
+      respondentName: cleanString(response.respondentName, 'Client').slice(0, 80),
+      status: ['pending', 'applied'].includes(response.status) ? response.status : 'pending',
+      createdAt: response.createdAt || null
+    }));
 
   const latestDiff =
     sanitizedVersions.length > 1
@@ -285,6 +300,7 @@ export function buildSharePayload({
     deliverablesChecklist: live.deliverablesChecklist,
     assumptionLedger: live.assumptionLedger,
     userOverrides,
+    clientResponses: sanitizedResponses,
     versions: sanitizedVersions,
     diff: latestDiff
   };

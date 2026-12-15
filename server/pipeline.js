@@ -19,6 +19,37 @@ import {
 import { REQUIREMENT_STATUS } from '../shared/reasonCodes.js';
 
 /**
+ * Translate provider-internal failures into a short, user-facing explanation.
+ * Raw upstream bodies (API key fragments, HTTP payloads, URLs) must never reach
+ * the workspace banner.
+ */
+export function friendlyDegradedReason(raw) {
+  const text = String(raw || '');
+  if (/NO_PROVIDER_CONFIGURED|no ai provider|not configured|missing (api )?key/i.test(text)) {
+    return 'No AI provider is configured. Add a key in Settings or use rule-based mode.';
+  }
+  if (/\b(401|403)\b|invalid[ _-]?api[ _-]?key|api key (is )?(invalid|incorrect)|unauthori[sz]ed|permission denied/i.test(text)) {
+    return 'The AI provider rejected the API key. Check it in Settings, or continue with rule-based mode.';
+  }
+  if (/\b429\b|rate.?limit|quota|too many requests/i.test(text)) {
+    return 'The AI provider is rate-limited right now. Try again shortly, or continue with rule-based mode.';
+  }
+  if (/timed? ?out|timeout|took too long/i.test(text)) {
+    return 'The AI provider took too long to respond. Try again shortly, or continue with rule-based mode.';
+  }
+  if (/\b5\d\d\b|unavailable|overloaded|service error/i.test(text)) {
+    return 'The AI provider is temporarily unavailable. Try again shortly, or continue with rule-based mode.';
+  }
+  if (/network|fetch failed|reach|connection|ENOTFOUND|EAI_AGAIN|ECONNRESET/i.test(text)) {
+    return 'Could not reach the AI provider. Check the connection and try again, or continue with rule-based mode.';
+  }
+  if (/schema|invalid json|parse|repair|malformed/i.test(text)) {
+    return 'The AI provider returned an unusable response. Analysis continued in rule-based mode.';
+  }
+  return 'AI verification was unavailable, so analysis continued in rule-based mode.';
+}
+
+/**
  * Orchestrates the 15-step BriefReady pipeline.
  * Returns a complete, auditable AnalysisResult.
  */
@@ -44,7 +75,7 @@ export async function runAnalysisPipeline({ analysisId, requestHash, originalReq
       activeProvider = call1.provider;
     } else {
       degradedMode = true;
-      degradedReason = call1.error || 'The AI provider did not complete extraction.';
+      degradedReason = friendlyDegradedReason(call1.error);
     }
   }
 
@@ -89,7 +120,7 @@ export async function runAnalysisPipeline({ analysisId, requestHash, originalReq
         }
       } else {
         degradedMode = true;
-        degradedReason = call2.error || 'The AI provider did not complete semantic verification.';
+        degradedReason = friendlyDegradedReason(call2.error);
       }
     }
   }

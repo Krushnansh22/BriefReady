@@ -20,7 +20,7 @@ const TOKEN_TTL = '7d';
 
 function signToken(user) {
   return jwt.sign(
-    { sub: String(user._id), email: user.email, role: user.role || 'user', name: user.name },
+    { sub: String(user._id), email: user.email, role: user.role || 'developer', name: user.name },
     JWT_SECRET,
     { algorithm: 'HS256', expiresIn: TOKEN_TTL }
   );
@@ -36,7 +36,7 @@ function verifyToken(token) {
   return {
     id: payload.sub,
     email: payload.email,
-    role: payload.role || 'client',
+    role: payload.role || 'developer',
     name: payload.name
   };
 }
@@ -70,6 +70,27 @@ export function optionalAuth(req, _res, next) {
   return next();
 }
 
+/**
+ * Gate an endpoint to one account role. Clients can only view shared briefs and
+ * post lightweight project requests; developers own the analysis workspace.
+ */
+export function requireAccountRole(role) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    }
+    if (req.user.role !== role) {
+      return res.status(403).json({
+        error:
+          role === 'developer'
+            ? 'Only developer accounts can create and edit analysed briefs.'
+            : 'This action is not available for your account role.'
+      });
+    }
+    return next();
+  };
+}
+
 export async function handleRegister(req, res) {
   const { name, email, password, role } = req.body || {};
   if (!isRealName(name)) {
@@ -81,7 +102,7 @@ export async function handleRegister(req, res) {
   if (!password || typeof password !== 'string' || password.length < 6) {
     return res.status(400).json({ error: 'Password must be at least 6 characters.' });
   }
-  const requestedRole = role === undefined || role === '' ? 'client' : String(role).toLowerCase();
+  const requestedRole = role === undefined || role === '' ? 'developer' : String(role).toLowerCase();
   if (!ACCOUNT_ROLES.includes(requestedRole)) {
     return res.status(400).json({ error: 'Choose either the Client or Developer role.' });
   }
@@ -143,7 +164,7 @@ export async function handleLogin(req, res) {
     _id: String(user._id),
     name: user.name,
     email: user.email,
-    role: user.role || 'client'
+    role: user.role || 'developer'
   };
   const token = signToken(safeUser);
   return res.json({ token, user: safeUser });
@@ -159,7 +180,7 @@ export async function handleMe(req, res) {
       _id: String(user._id),
       name: user.name,
       email: user.email,
-      role: user.role || 'client'
+      role: user.role || 'developer'
     }
   });
 }

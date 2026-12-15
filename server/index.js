@@ -38,9 +38,18 @@ import {
   revokeBriefAccess,
   recordShareAccess,
   addDeveloperFeedback,
-  updateDeveloperFeedbackStatus
+  updateDeveloperFeedbackStatus,
+  addClientResponseByShareToken,
+  updateClientResponseStatus,
+  createClientRequest,
+  listClientRequests,
+  getClientRequest,
+  listClientRequestsByUser,
+  deleteClientRequest,
+  startClientRequestWork,
+  publicClientRequest
 } from './db.js';
-import { requireAuth, optionalAuth, handleRegister, handleLogin, handleMe } from './auth.js';
+import { requireAuth, optionalAuth, requireAccountRole, handleRegister, handleLogin, handleMe } from './auth.js';
 import {
   validateAnalysisRecheck,
   validateBriefUpdate,
@@ -53,6 +62,9 @@ import {
   validateDeveloperFeedbackCreate,
   validateDeveloperFeedbackStatus,
   validateAccessGrant,
+  validateClientResponsesSubmit,
+  validateClientResponseStatus,
+  validateClientRequestCreate,
   formatAjvErrors
 } from '../shared/schemas.js';
 import {
@@ -125,7 +137,8 @@ function savedSharePreview(brief) {
     projectTitle: brief.projectTitle,
     versions: brief.versions || [],
     currentVersion: brief.currentVersion || 1,
-    shareUpdatedAt: brief.shareUpdatedAt || null
+    shareUpdatedAt: brief.shareUpdatedAt || null,
+    clientResponses: brief.clientResponses || []
   });
   return share;
 }
@@ -303,7 +316,7 @@ export function createApp() {
     return res.json({ briefs });
   }));
 
-  app.post('/api/briefs', requireAuth, asyncHandler(async (req, res) => {
+  app.post('/api/briefs', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
     const body = req.body || {};
     const { rawPrompt, projectTitle } = body;
     if (!rawPrompt || !projectTitle) {
@@ -324,7 +337,7 @@ export function createApp() {
     return res.json({ brief });
   }));
 
-  app.put('/api/briefs/:id', requireAuth, asyncHandler(async (req, res) => {
+  app.put('/api/briefs/:id', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
     if (!validateBriefUpdate(req.body)) {
       return res.status(400).json({ error: `Invalid update: ${formatAjvErrors(validateBriefUpdate.errors)}` });
     }
@@ -346,7 +359,7 @@ export function createApp() {
     return res.json({ brief: updated });
   }));
 
-  app.patch('/api/briefs/:id/meta', requireAuth, asyncHandler(async (req, res) => {
+  app.patch('/api/briefs/:id/meta', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
     if (!validateBriefMetaUpdate(req.body)) {
       return res.status(400).json({
         error: `Invalid project metadata: ${formatAjvErrors(validateBriefMetaUpdate.errors)}`
@@ -359,7 +372,7 @@ export function createApp() {
     return res.json({ brief: updated });
   }));
 
-  app.post('/api/briefs/:id/versions', requireAuth, asyncHandler(async (req, res) => {
+  app.post('/api/briefs/:id/versions', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
     if (!validateVersionCreate(req.body || {})) {
       return res.status(400).json({
         error: `Invalid version: ${formatAjvErrors(validateVersionCreate.errors)}`
@@ -372,7 +385,7 @@ export function createApp() {
     return res.status(201).json({ brief: updated });
   }));
 
-  app.patch('/api/briefs/:id/versions/:version', requireAuth, asyncHandler(async (req, res) => {
+  app.patch('/api/briefs/:id/versions/:version', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
     if (!validateVersionUpdate(req.body)) {
       return res.status(400).json({
         error: `Invalid version update: ${formatAjvErrors(validateVersionUpdate.errors)}`
@@ -389,7 +402,7 @@ export function createApp() {
     return res.json({ brief: updated });
   }));
 
-  app.delete('/api/briefs/:id/versions/:version', requireAuth, asyncHandler(async (req, res) => {
+  app.delete('/api/briefs/:id/versions/:version', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
     const version = Number(req.params.version);
     if (!Number.isInteger(version) || version < 1) {
       return res.status(400).json({ error: 'Version must be a positive integer.' });
@@ -407,6 +420,7 @@ export function createApp() {
   app.post(
     '/api/briefs/:id/versions/:version/restore',
     requireAuth,
+    requireAccountRole('developer'),
     asyncHandler(async (req, res) => {
       if (!validateVersionRestore(req.body || {})) {
         return res.status(400).json({
@@ -438,7 +452,7 @@ export function createApp() {
     return res.json({ access });
   }));
 
-  app.post('/api/briefs/:id/access', requireAuth, asyncHandler(async (req, res) => {
+  app.post('/api/briefs/:id/access', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
     if (!validateAccessGrant(req.body)) {
       return res.status(400).json({ error: `Invalid access grant: ${formatAjvErrors(validateAccessGrant.errors)}` });
     }
@@ -457,7 +471,7 @@ export function createApp() {
     return res.status(201).json({ access: access || [] });
   }));
 
-  app.delete('/api/briefs/:id/access/:targetUserId', requireAuth, asyncHandler(async (req, res) => {
+  app.delete('/api/briefs/:id/access/:targetUserId', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
     const updated = await revokeBriefAccess(req.user.id, req.params.id, req.params.targetUserId);
     if (!updated) {
       return res.status(404).json({ error: 'Saved brief not found.' });
@@ -544,7 +558,7 @@ export function createApp() {
     return res.set('Cache-Control', 'no-store').json({ share: savedSharePreview(brief) });
   }));
 
-  app.post('/api/briefs/:id/share', requireAuth, asyncHandler(async (req, res) => {
+  app.post('/api/briefs/:id/share', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
     if (!validateShareToggle(req.body)) {
       return res.status(400).json({ error: `Invalid share toggle: ${formatAjvErrors(validateShareToggle.errors)}` });
     }
@@ -560,13 +574,73 @@ export function createApp() {
     });
   }));
 
-  app.delete('/api/briefs/:id', requireAuth, asyncHandler(async (req, res) => {
+  app.delete('/api/briefs/:id', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
     const deleted = await deleteBriefRecord(req.user.id, req.params.id);
     if (!deleted) {
       return res.status(404).json({ error: 'Saved brief not found.' });
     }
     return res.json({ ok: true });
   }));
+
+  // Client project requests: clients post a lightweight brief, developers
+  // browse a public board. These are separate from analysed BriefRecords.
+  app.get('/api/client-requests', asyncHandler(async (req, res) => {
+    const requests = await listClientRequests({
+      status: req.query?.status,
+      limit: req.query?.limit
+    });
+    return res.json({ requests });
+  }));
+
+  app.get('/api/client-requests/mine', requireAuth, asyncHandler(async (req, res) => {
+    const requests = await listClientRequestsByUser(req.user.id);
+    return res.json({ requests: requests.map(publicClientRequest) });
+  }));
+
+  app.get('/api/client-requests/:id', asyncHandler(async (req, res) => {
+    const request = await getClientRequest(req.params.id);
+    if (!request) return res.status(404).json({ error: 'Project request not found.' });
+    return res.json({ request });
+  }));
+
+  app.post(
+    '/api/client-requests',
+    requireAuth,
+    requireAccountRole('client'),
+    asyncHandler(async (req, res) => {
+      if (!validateClientRequestCreate(req.body || {})) {
+        return res.status(400).json({
+          error: `Invalid project request: ${formatAjvErrors(validateClientRequestCreate.errors)}`
+        });
+      }
+      const request = await createClientRequest(req.user, req.body || {});
+      return res.status(201).json({ request: publicClientRequest(request) });
+    })
+  );
+
+  app.post(
+    '/api/client-requests/:id/start',
+    requireAuth,
+    requireAccountRole('developer'),
+    asyncHandler(async (req, res) => {
+      const request = await startClientRequestWork(req.user, req.params.id);
+      if (!request) {
+        return res.status(404).json({ error: 'Project request not found or already closed.' });
+      }
+      return res.json({ request });
+    })
+  );
+
+  app.delete(
+    '/api/client-requests/:id',
+    requireAuth,
+    requireAccountRole('client'),
+    asyncHandler(async (req, res) => {
+      const deleted = await deleteClientRequest(req.user.id, req.params.id);
+      if (!deleted) return res.status(404).json({ error: 'Project request not found.' });
+      return res.json({ ok: true });
+    })
+  );
 
   // Public, sanitized client-facing share view (no owner identifiers or keys).
   app.get('/api/share/:token', optionalAuth, asyncHandler(async (req, res) => {
@@ -597,6 +671,57 @@ export function createApp() {
       return res.status(404).json({ error: 'This share link is invalid or has been revoked.' });
     }
     return res.json({ ok: true });
+  }));
+
+  // Clients answer developer questions from the public share page. Answers are
+  // stored as `pending` and never promote items without developer verification.
+  app.post('/api/share/:token/responses', optionalAuth, asyncHandler(async (req, res) => {
+    const rate = checkRateLimit(`share-response:${req.ip || 'local'}`);
+    if (!rate.allowed) {
+      return res.status(429).json({ error: 'Too many replies. Please try again shortly.' });
+    }
+    if (!validateClientResponsesSubmit(req.body || {})) {
+      return res.status(400).json({
+        error: `Invalid client response: ${formatAjvErrors(validateClientResponsesSubmit.errors)}`
+      });
+    }
+    const { answers, respondentName } = req.body || {};
+    const updated = await addClientResponseByShareToken(req.params.token, {
+      answers,
+      respondentName: req.user?.name || respondentName || '',
+      user: req.user || null
+    });
+    if (!updated) {
+      return res.status(404).json({ error: 'This share link is invalid or has been revoked.' });
+    }
+    if (updated.error) {
+      return res.status(400).json({ error: updated.error });
+    }
+    return res.status(201).json({ ok: true, share: savedSharePreview(updated) });
+  }));
+
+  // Owner-only review of client answers: verify & apply or dismiss.
+  app.patch('/api/briefs/:id/responses/:responseId', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
+    if (!validateClientResponseStatus(req.body || {})) {
+      return res.status(400).json({
+        error: `Invalid response status: ${formatAjvErrors(validateClientResponseStatus.errors)}`
+      });
+    }
+    const updated = await updateClientResponseStatus(
+      req.user.id,
+      req.params.id,
+      req.params.responseId,
+      req.body.status
+    );
+    if (!updated) {
+      return res.status(404).json({ error: 'Client response not found.' });
+    }
+    const responses = Array.isArray(updated.clientResponses) ? updated.clientResponses : [];
+    return res.json({
+      response: responses.find((entry) => entry.id === req.params.responseId) || null,
+      clientResponses: responses,
+      brief: updated
+    });
   }));
 
   // Settings: list live models and test a user-supplied provider key before saving
@@ -635,7 +760,7 @@ export function createApp() {
     });
   });
 
-  app.post('/api/analyze', requireAuth, asyncHandler(async (req, res) => {
+  app.post('/api/analyze', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
     const clientIp = req.ip || 'local';
     const rate = checkRateLimit(clientIp);
     if (!rate.allowed) {
@@ -680,7 +805,7 @@ export function createApp() {
     if (!res.destroyed) res.end();
   }));
 
-  app.post('/api/analyze/recheck', requireAuth, asyncHandler(async (req, res) => {
+  app.post('/api/analyze/recheck', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
     const rate = checkRateLimit(`recheck:${req.ip || 'local'}`);
     if (!rate.allowed) {
       return res.status(429).json({
@@ -766,6 +891,15 @@ export function createApp() {
       return res.sendFile(path.join(CLIENT_DIST, 'index.html'));
     });
   }
+
+  // Unknown API routes must answer with JSON, never the SPA HTML shell. A stale
+  // server process then produces a clear message instead of an opaque parse
+  // failure in the client.
+  app.use('/api', (_req, res) => {
+    return res.status(404).json({
+      error: 'This API route is not available on the running server. Restart the server and try again.'
+    });
+  });
 
   // Safe JSON parse error handler
   app.use((err, _req, res, _next) => {

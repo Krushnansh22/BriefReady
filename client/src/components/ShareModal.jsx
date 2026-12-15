@@ -264,7 +264,7 @@ export default function ShareModal({
               <div className="br-share-toggle">
                 <button
                   type="button"
-                  className={`br-btn ${localEnabled ? 'br-btn-danger' : 'br-btn-primary'}`}
+                  className={`br-btn ${localEnabled ? 'br-btn-danger' : 'br-btn-share'}`}
                   onClick={() => toggle(!localEnabled)}
                   disabled={busy}
                 >

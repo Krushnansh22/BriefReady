@@ -7,6 +7,7 @@ import {
   ListChecks,
   FileText,
   Share2,
+  Briefcase,
   FolderKanban,
   KeyRound,
   ShieldCheck,
@@ -26,7 +27,8 @@ const SECTIONS = [
       {
         heading: 'Create an account',
         body: [
-          'Register with your name, email, and password, then choose whether you are working as a client or a developer.',
+          'Register with your name, email, and password, then choose whether you are working as a client or a developer. Developer is the default role.',
+          'Only developer accounts create analysed briefs. Client accounts are external reviewers: they post project requests, answer open questions, approve a named version, and send change requests.',
           'All saved projects are private to your account until you explicitly share them.'
         ]
       },
@@ -159,13 +161,60 @@ const SECTIONS = [
         body: [
           'Grant access to a registered client email in Share brief, then copy the private client review link.',
           'Clients sign in to answer open questions. The owner checks each reply and reviews proposed scope changes before applying them.',
-          'Clients can approve a named version once its open decisions are resolved. The approval records who approved it and when.'
+          'Clients can approve a named version once its open decisions are resolved. The approval records who approved it and when.',
+          'Client review is read-only beyond those actions. Inline editing of scope, title, deadline, budget, and definition of done is hidden, and every brief write stays developer-only.'
+        ]
+      },
+      {
+        heading: 'Change requests',
+        body: [
+          'Clients use the separate Request a change form to tell the developer what should be different.',
+          'A change request is feedback. It never edits the brief, never changes a confirmed requirement, and never promotes anything to Confirmed. The developer decides whether to act on it.'
         ]
       },
       {
         heading: 'Feedback',
         body: [
           'Developers can submit written or voice feedback for individual sections. Feedback stays attached to the project for the owner to review.'
+        ]
+      }
+    ]
+  },
+  {
+    id: 'clients',
+    label: 'Clients & requests',
+    icon: Briefcase,
+    title: 'Clients and project requests',
+    intro:
+      'Clients are external reviewers. They can describe what they need and answer questions, but they never edit a verified brief.',
+    blocks: [
+      {
+        heading: 'Posting a project request',
+        body: [
+          'A client account opens Client Requests and posts a short brief: project title, what should be built, and an optional type, budget, and timeline.',
+          'Developers browse the public board, then create the verified scope in their own workspace. The board never shows the client’s email or user ID.'
+        ]
+      },
+      {
+        heading: 'Starting work on a request',
+        body: [
+          'Each public card shows how many developers are active on that project. The count is an aggregate — developer names, IDs, and emails stay private.',
+          'A signed-in developer selects Work on this. The request moves to in progress, the count increases once, and the workspace opens prefilled with the client’s title and summary.',
+          'The analysed brief is saved under that developer’s own account. Several developers can build independent briefs from the same public request.'
+        ]
+      },
+      {
+        heading: 'Answering questions',
+        body: [
+          'Clients answer only the dedicated open questions from a private review link or a public share link.',
+          'Answers arrive as pending client replies. The developer verifies and applies them or dismisses them. A client answer never becomes Confirmed on its own.'
+        ]
+      },
+      {
+        heading: 'Requesting a change',
+        body: [
+          'If a client wants something changed, they use Request a change instead of editing the brief.',
+          'The note reaches the developer as feedback. It cannot change scope, confirmed requirements, deadline, budget, or definition of done.'
         ]
       }
     ]
@@ -269,6 +318,24 @@ const SECTIONS = [
         heading: 'Who can see my projects?',
         body: [
           'Only you, until you create a share link or grant access to a specific person.'
+        ]
+      },
+      {
+        heading: 'Can a client edit the brief?',
+        body: [
+          'No. Clients can answer dedicated questions, approve a named version, and send a separate change request. Inline editing and every brief-write route remain developer-only.'
+        ]
+      },
+      {
+        heading: 'What happens when an AI provider fails?',
+        body: [
+          'BriefReady continues in conservative rules-only mode and shows a short, plain-language reason. Provider HTTP details and API-key information stay in server logs and are never displayed.'
+        ]
+      },
+      {
+        heading: 'A client action fails after an update. What should I do?',
+        body: [
+          'Restart the server so it loads the latest API routes, then refresh the page. Unknown API paths now return a clear JSON message instead of a silent HTML response.'
         ]
       }
     ]

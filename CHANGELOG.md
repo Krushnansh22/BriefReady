@@ -2,6 +2,38 @@
 
 All notable changes to BriefReady are recorded here. Each bullet states one shipped feature or fix.
 
+## 2026-12-16
+
+### Client request board and role boundaries
+
+- Restricted analysed briefs to developer accounts: `/api/analyze`, `/api/briefs` writes, versions, sharing, access, and response review now return `403` for clients.
+- Added a client project-request flow: clients post a short brief from `/requests`, and developers browse a public, sanitized board without client emails or user IDs.
+- Added `ClientRequestModel` and `/api/client-requests` routes (public list and detail, owner-only delete, client-only post) with an in-memory fallback.
+- Added the `/requests` page, sidebar link, client workspace landing card, and role-aware project CTAs.
+- Developers can start their own brief from any public client request with **Work on this**. The action marks the request `in_progress`, increments a public active-developer count, and opens a prefilled workspace owned by that developer.
+- Public request cards now show how many developers are active on each project (`N developers active`); only the aggregate count is exposed, never developer names, IDs, or emails.
+- Added `POST /api/client-requests/:id/start` with developer-role enforcement and idempotent counting.
+- Fixed the developer project-creation crash caused by an undeclared `loadingStageIdx` state in the workspace, which threw a `ReferenceError` as soon as analysis started.
+- Kept the client request board quiet when its first load fails; load errors are surfaced only after an explicit refresh.
+- Made client review strictly read-only beyond dedicated answers: inline scope, deadline, budget, and definition-of-done editing is hidden for shared clients in the workspace.
+- Added a separate *Request a change* form (developer feedback surface) to the shared workspace and `/review/:id` page so clients can flag changes without editing confirmed scope.
+- Replaced raw AI-provider failures in the workspace banner with short, user-facing degraded-mode reasons; provider HTTP bodies and API-key details stay in server logs only.
+- Restored the previous semantic action colours (yellow primary, green save, blue share, coral feedback) across buttons, navigation, and status badges.
+- Unknown `/api/*` routes now return a JSON `404` with an actionable restart hint instead of the SPA HTML shell.
+- Added `tests/client_requests.test.js`, `tests/client_requests_ui.test.js`, `tests/client_responses.test.js`, and `tests/degraded_reason.test.js` and updated role tests (17 suites, 83 tests).
+
+## 2026-12-15
+
+### Developer-first roles and client answering
+
+- Made `developer` the default account role across shared rules, registration, JWTs, and new user records; `client` remains the external reviewer role.
+- Added seeded demo developer and demo client accounts with separate one-click sign-in cards and fill-credentials helpers on `/signin`.
+- Added `clientResponses` to saved briefs, with pending/applied/dismissed states and owner-only status changes.
+- Added `POST /api/share/:token/responses` so clients can answer open questions from the share page.
+- Added a *Client replies* inbox in the Questions tab with Verify & Apply and Dismiss actions.
+- Extended the sanitized share payload with client answers while excluding respondent user IDs, emails, and owner fields.
+- Added `tests/client_responses.test.js` and updated role tests for the developer default (14 suites, 71 tests).
+
 ## 2026-12-14
 
 ### Workspace, reports, and client review

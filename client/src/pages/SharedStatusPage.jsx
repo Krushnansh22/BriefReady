@@ -7,7 +7,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 
 export default function SharedStatusPage() {
   const { token } = useParams();
-  const { authToken } = useAuth();
+  const { authToken, currentUser } = useAuth();
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -36,6 +36,23 @@ export default function SharedStatusPage() {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, authToken]);
+
+  async function handleSubmitAnswers({ answers, respondentName }) {
+    const res = await fetch(`/api/share/${encodeURIComponent(token)}/responses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+      },
+      body: JSON.stringify({ answers, respondentName })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not send your answers.');
+    }
+    if (data.share) setPayload(data.share);
+    return data.share || null;
+  }
 
   async function handleExport(kind) {
     if (!payload || exporting) return;
@@ -96,9 +113,14 @@ export default function SharedStatusPage() {
     <div className="br-page br-page-airy">
       <div className="br-shared-banner">
         <ShieldCheck size={15} />
-        <span>Read-only client view. Evidence quotes come from the original request; team decisions are labelled.</span>
+        <span>Client view · Review confirmed requirements and answer open questions below.</span>
       </div>
-      <SharedBriefView payload={payload} onExport={exporting ? undefined : handleExport} />
+      <SharedBriefView
+        payload={payload}
+        onExport={exporting ? undefined : handleExport}
+        onSubmitAnswers={handleSubmitAnswers}
+        viewerName={currentUser?.name || ''}
+      />
     </div>
   );
 }

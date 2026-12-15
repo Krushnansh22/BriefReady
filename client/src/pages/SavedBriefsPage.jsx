@@ -281,15 +281,25 @@ export default function SavedBriefsPage() {
           <div>
             <span className="br-mono-tag">YOUR WORKSPACE</span>
             <h1 className="br-page-title">Projects</h1>
-            <p className="br-page-lead">Every brief you analyze, save, or autosave — resume any of them.</p>
+            <p className="br-page-lead">
+              {currentUser?.role === 'client'
+                ? 'Briefs shared with you for review — open one to answer questions or check status.'
+                : 'Every brief you analyze, save, or autosave — resume any of them.'}
+            </p>
           </div>
           <div className="br-hero-ctas">
             <button type="button" className="br-btn br-btn-sm" onClick={fetchBriefs} disabled={loading}>
               <RefreshCw size={14} /> Refresh
             </button>
-            <Link to="/workspace?new=1" className="br-btn br-btn-primary br-btn-sm">
-              New project <ArrowRight size={14} />
-            </Link>
+            {currentUser?.role === 'client' ? (
+              <Link to="/requests" className="br-btn br-btn-primary br-btn-sm">
+                Post a project request <ArrowRight size={14} />
+              </Link>
+            ) : (
+              <Link to="/workspace?new=1" className="br-btn br-btn-primary br-btn-sm">
+                New project <ArrowRight size={14} />
+              </Link>
+            )}
           </div>
         </div>
       </section>
@@ -417,8 +427,13 @@ export default function SavedBriefsPage() {
                 ? 'Try a different search or clear the filters.'
                 : 'Analyze a request to create your first project.'}
             </p>
-            <Link to="/workspace" className="br-btn br-btn-primary" style={{ marginTop: 14 }}>
-              Open Workspace <ArrowRight size={15} />
+            <Link
+              to={currentUser?.role === 'client' ? '/requests' : '/workspace'}
+              className="br-btn br-btn-primary"
+              style={{ marginTop: 14 }}
+            >
+              {currentUser?.role === 'client' ? 'Post a project request' : 'Open Workspace'}{' '}
+              <ArrowRight size={15} />
             </Link>
           </div>
         ) : (

@@ -14,6 +14,7 @@ const SavedBriefsPage = lazy(() => import('./pages/SavedBriefsPage.jsx'));
 const DeveloperViewPage = lazy(() => import('./pages/DeveloperViewPage.jsx'));
 const ClientReviewPage = lazy(() => import('./pages/ClientReviewPage.jsx'));
 const SharedStatusPage = lazy(() => import('./pages/SharedStatusPage.jsx'));
+const ClientRequestsPage = lazy(() => import('./pages/ClientRequestsPage.jsx'));
 const SignInPage = lazy(() => import('./pages/SignInPage.jsx'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage.jsx'));
 
@@ -79,6 +80,7 @@ export default function App() {
               <Routes>
                 <Route path="/" element={<HomePage />} />
                 <Route path="/sample" element={<SampleBriefPage />} />
+                <Route path="/requests" element={<ClientRequestsPage />} />
                 <Route
                   path="/workspace"
                   element={

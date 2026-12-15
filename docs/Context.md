@@ -143,51 +143,62 @@ Every candidate passes through sequential demote-only gates:
 
 ### 4.5 Authentication & Optional MongoDB Persistence (`server/auth.js`, `server/db.js`, `server/models.js`)
 - **Zero-config fallback:** If `MONGODB_URI` is empty or `NODE_ENV === 'test'`, `server/db.js` falls back to an in-memory store (`memoryUsers`, `memoryBriefs`). A configured but unreachable database fails startup instead of silently losing data. `GET /api/health` reports `storageMode` (`mongodb` | `memory_fallback`) and `persistence` (`mongodb_opt_in` | `memory_opt_in`).
-- **Auth (`server/auth.js`):** Password hashing with `bcryptjs`, 7-day JWTs signed with `JWT_SECRET`. Registration validates a real name and standard email and accepts an optional `client` or `developer` role (`client` default); login can enforce that role and returns `403` on a mismatch. `optionalAuth` attaches a signed-in user to public share requests without blocking anonymous visitors. Production startup fails without `JWT_SECRET`; development generates a random per-process secret, so sessions do not survive restarts unless you set one.
+- **Auth (`server/auth.js`):** Password hashing with `bcryptjs`, 7-day JWTs signed with `JWT_SECRET`. Registration validates a real name and standard email and accepts an optional `developer` or `client` role (`developer` default); login can enforce that role and returns `403` on a mismatch. `optionalAuth` attaches a signed-in user to public share requests without blocking anonymous visitors. `requireAccountRole('developer')` protects analysis and every brief mutation, while `requireAccountRole('client')` protects posting a project request. Production startup fails without `JWT_SECRET`; development generates a random per-process secret, so sessions do not survive restarts unless you set one. Outside production, `connectDatabase` seeds the demo developer and demo client accounts (`demo@briefready.app` / `demo1234` and `client@briefready.app` / `client1234`) for one-click tester sign-in.
 - **Mongoose Models (`server/models.js`):**
-  - `UserModel`: `name`, `email` (unique, lowercase), `passwordHash`, `role` (`client` | `developer`, plus legacy `user` | `admin`).
+  - `UserModel`: `name`, `email` (unique, lowercase), `passwordHash`, `role` (`developer` by default, `client`, plus legacy `user` | `admin`).
   - `BriefRecordModel`: user-scoped (`userId` indexed) project record (`projectTitle`, `rawPrompt`, `projectType`, `projectStatus`, `tags`, `archived`, `versionLabel`, `domains`, `targetDeadline`, `budget`, `definitionOfDone`, `workspaceSettings`, `counts`, `confirmedSummary`, `questions`, `assumptionLedger`, `versions`, share state, `sharedWith` access list, `developerFeedback`).
+  - `ClientRequestModel`: user-scoped lightweight project request (`clientName`, `clientEmail`, `projectTitle`, `summary`, `projectType`, `budget`, `timeline`, `status`) kept separate from analysed briefs.
 
 ### 4.6 API Endpoints (`server/index.js`)
 | Method | Endpoint | Auth | Purpose |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/health` | No | Service status, `providerConfigured`, `storageMode`, `persistence`. |
 | `GET` | `/api/example` | JWT | Returns illustrative Hearth & Crumb bakery client request. |
-| `POST` | `/api/analyze` | JWT | Runs the 15-step pipeline and returns `AnalysisResult`. Accepts optional `X-AI-Provider` / `X-AI-Model` and provider-key headers. |
-| `POST` | `/api/auth/register` | No | Creates a user account with a `client`/`developer` role and returns `{ token, user }`. |
+| `POST` | `/api/analyze` | JWT (developer) | Runs the 15-step pipeline and returns `AnalysisResult`. Accepts optional `X-AI-Provider` / `X-AI-Model` and provider-key headers. |
+| `POST` | `/api/auth/register` | No | Creates a user account with a `developer` (default) or `client` role and returns `{ token, user }`. |
 | `POST` | `/api/auth/login` | No | Authenticates a user, optionally checking the requested role, and returns `{ token, user }`. |
 | `GET` | `/api/auth/me` | JWT | Returns current authenticated user profile. |
 | `POST` | `/api/settings/models` | JWT | Lists the models available to a Gemini or Groq key. |
 | `POST` | `/api/settings/test-provider` | JWT | Validates a user-supplied Gemini or Groq key/model. |
 | `POST` | `/api/settings/test-gemini` | JWT | Legacy Gemini-only key validation. |
 | `GET` | `/api/briefs` | JWT | Lists up to 50 owned or shared project summaries; supports `q`, `type`, `status`, `shared`, `sort`, `limit`. |
-| `POST` | `/api/briefs` | JWT | Saves a versioned project for `req.user.id` (v1). |
+| `POST` | `/api/briefs` | JWT (developer) | Saves a versioned project for `req.user.id` (v1). |
 | `GET` | `/api/briefs/:id` | JWT | Restores a full snapshot and versions for the owner or a `sharedWith` account. |
-| `PUT` | `/api/briefs/:id` | JWT | Appends a revision (owner only); `autosave: true` refreshes the live draft in place. |
-| `PATCH` | `/api/briefs/:id/meta` | JWT | Updates project details, parameters, or workspace preferences (owner only). |
+| `PUT` | `/api/briefs/:id` | JWT (developer) | Appends a revision (owner only); `autosave: true` refreshes the live draft in place. |
+| `PATCH` | `/api/briefs/:id/meta` | JWT (developer) | Updates project details, parameters, or workspace preferences (owner only). |
 | `GET`, `POST` | `/api/briefs/:id/access` | JWT | Lists or grants shared access by registered email (owner only). |
 | `DELETE` | `/api/briefs/:id/access/:targetUserId` | JWT | Revokes a user's shared access (owner only). |
-| `GET`, `POST` | `/api/briefs/:id/feedback` | JWT | Lists feedback or adds a text/voice suggestion (owner or shared). |
+| `GET`, `POST` | `/api/briefs/:id/feedback` | JWT | Lists feedback or adds a text/voice suggestion (owner or shared). Shared clients use this as the separate *Request a change* form; it never edits the brief. |
 | `PATCH` | `/api/briefs/:id/feedback/:feedbackId` | JWT | Acknowledges, resolves, or reopens feedback (owner only). |
 | `POST` | `/api/briefs/:id/versions` | JWT | Snapshots the current state as a named current revision. |
 | `PATCH` | `/api/briefs/:id/versions/:version` | JWT | Renames, annotates, pins, or unpins a revision. |
 | `DELETE` | `/api/briefs/:id/versions/:version` | JWT | Deletes a guarded non-current revision (`400` for the current one). |
 | `POST` | `/api/briefs/:id/versions/:version/restore` | JWT | Restores a revision as a new current revision. |
-| `POST` | `/api/briefs/:id/share` | JWT | Creates or revokes a sanitized public share link. |
+| `POST` | `/api/briefs/:id/share` | JWT (developer) | Creates or revokes a sanitized public share link. |
 | `GET` | `/api/share/:token` | No | Public, rate-limited, sanitized client view; records signed-in viewers; `404` when revoked. |
-| `DELETE` | `/api/briefs/:id` | JWT | Deletes a brief owned by `req.user.id` (`404` if not found/not owner). |
+| `POST` | `/api/share/:token/responses` | No | Clients submit answers to open questions; stored as pending; sanitized `clientResponses` returned. |
+| `PATCH` | `/api/briefs/:id/responses/:responseId` | JWT (developer) | Owner applies or dismisses a pending client reply. |
+| `GET` | `/api/client-requests` | No | Public, sanitized board of open client project requests, including aggregate `activeDeveloperCount`. |
+| `GET` | `/api/client-requests/mine` | JWT | Requests posted by the signed-in client. |
+| `GET` | `/api/client-requests/:id` | No | One public, sanitized client project request (`404` if missing). |
+| `POST` | `/api/client-requests` | JWT (client) | Posts a lightweight project request; developers receive `403`. |
+| `POST` | `/api/client-requests/:id/start` | JWT (developer) | Starts the caller's own brief from a request; idempotently increments the public active-developer count. |
+| `DELETE` | `/api/client-requests/:id` | JWT (client) | Owning client removes their request. |
+| `DELETE` | `/api/briefs/:id` | JWT (developer) | Deletes a brief owned by `req.user.id` (`404` if not found/not owner). |
 
 ### 4.7 Frontend (`client/src/App.jsx` and `client/src/pages/`)
 
-- **Public pages:** Home, sample brief, Documentation, How It Works, account pages, and the read-only public share view.
-- **Workspace:** Review scope, Resolve decisions, and Finalize brief organize the workflow. The source pane highlights quotes in the original message or a saved reply. Analysis streams stage updates from the server.
-- **Private review:** Directly invited clients sign in at `/review/:id` to answer questions and approve the latest eligible named revision. Owners compare the proposed scope changes before applying a reply. Approval records identify the exact version, client, and time.
+- **Public pages:** Home, sample brief, Client Requests, Documentation, How It Works, account pages, and the read-only public share view.
+- **Client requests:** `/requests` shows a public board of lightweight project requests. Clients post title, summary, optional type/budget/timeline and can delete their own; developers browse the board and then build the verified scope in the workspace. The board never exposes client emails or user IDs.
+- **Workspace:** Review scope, Resolve decisions, and Finalize brief organize the workflow. The source pane highlights quotes in the original message or a saved reply. Analysis streams stage updates from the server. Client accounts see a project-request landing card instead of the analysis form.
+- **Private review:** Directly invited clients sign in at `/review/:id` to answer questions and approve the latest eligible named revision. Owners compare the proposed scope changes before applying a reply. Approval records identify the exact version, client, and time. Client review is read-only beyond those actions: inline editing of scope, title, deadline, budget, and definition of done is hidden, and a separate *Request a change* form files feedback that the developer must review.
+- **Public client answering:** `/share/:token` lets any client answer open questions inline with an optional name. Answers appear in the workspace as pending *Client replies*; the owner verifies and applies them (ledger-backed `user_confirmed`) or dismisses them. Answers never promote items to `Confirmed` on their own.
 - **Reports:** PDF and editable DOCX share a formal outline covering the executive summary, parameters, scope, deliverables, open decisions, and decision history. Markdown is also available.
 - **Accessibility and storage:** Native dialogs and keyboard settings tabs support review without a mouse. Temporary session failures offer a retry. Custom API keys are remembered across reloads only when the user opts in.
 
 ### 4.8 Security & Trust Boundaries
 - **Browser (Untrusted):** No API keys; escapes all text (no `dangerouslySetInnerHTML`); pre-analysis disclosure.
-- **Express Server (Trusted):** Sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`; enforces an 8 MB JSON body limit, rate limiting, and never logs request text or echoes input/stack traces on error.
+- **Express Server (Trusted):** Sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy`; enforces an 8 MB JSON body limit, rate limiting, and never logs request text or echoes input/stack traces on error. Provider failures are reduced to short user-facing degraded-mode reasons; raw HTTP bodies and API-key details stay in server logs. Unknown `/api/*` paths return a JSON `404` instead of the SPA shell.
 - **AI Provider (Untrusted Output):** Client text is delimited inside `<CLIENT_REQUEST>` tags; models have zero tools/browsing; outputs are Ajv-validated and gated by deterministic EGRV code.
 
 ---
@@ -207,7 +218,8 @@ Every candidate passes through sequential demote-only gates:
 │       ├── context/AuthContext.jsx  # JWT session state and auth actions
 │       ├── hooks/useVoiceBrief.js   # STT with silence timers, TTS, MediaRecorder fallback
 │       ├── pages/                   # Home, Documentation, How It Works, Workspace,
-│       │                            # Projects, Shared Status, Sign In, Register
+│       │                            # Projects, Client Requests, Client Review,
+│       │                            # Developer View, Shared Status, Sign In, Register
 │       ├── styles/neoBrutalism.css  # Neo-brutalist UI and responsive styles
 │       └── utils/                   # Brief compiler, INR budget presets, voice session,
 │                                    # history buckets, PDF/DOCX export
@@ -224,7 +236,7 @@ Every candidate passes through sequential demote-only gates:
 │   ├── briefCompiler.js             # Deterministic brief, checklist, and Markdown compiler
 │   ├── auth.js                      # JWT + bcryptjs auth handlers & requireAuth middleware
 │   ├── db.js                        # MongoDB Mongoose connection + in-memory fallback store
-│   └── models.js                    # UserModel & BriefRecordModel schemas
+│   └── models.js                    # UserModel, BriefRecordModel & ClientRequestModel
 ├── shared/
 │   ├── schemas.js                   # Ajv schemas (API input + Call 1, 2, 3 + project/version)
 │   ├── briefState.js                # Four-state recomputation, snapshots, share payloads
@@ -244,6 +256,13 @@ Every candidate passes through sequential demote-only gates:
 │   ├── history.test.js              # Autosaved drafts, summaries, resume state
 │   ├── projects_versions.test.js    # Metadata, filters, revisions, voice timeout timers
 │   ├── access_feedback_roles.test.js # Roles, shared access, feedback, share-view recording
+│   ├── client_responses.test.js     # Public client answers, sanitization, owner apply/dismiss
+│   ├── client_review.test.js        # Private review, scoped replies/approvals, stale rejection
+│   ├── client_requests.test.js      # Client-only posting, sanitized board, developer-only briefs
+│   ├── client_requests_ui.test.js   # Board stays quiet on a failed first load
+│   ├── degraded_reason.test.js      # Provider failures map to abstracted user-facing reasons
+│   ├── groq_provider.test.js        # Groq routing, defaults, and fallback
+│   ├── report_export.test.js        # PDF/DOCX/Markdown parity from one report model
 │   └── voice_version_share.test.js  # Voice intent, diffs, sharing, re-checks
 ├── docs/
 │   ├── API.md
@@ -282,7 +301,7 @@ Every candidate passes through sequential demote-only gates:
 - `npm test` — Runs `vitest run`.
 
 ### Current Test Status
-The latest verification passed all 62 tests across 13 files, including access grants, private replies, stale approval rejection, streamed analysis, session recovery, and report export generation.
+The latest verification passed all 83 tests across 17 files, including role-restricted brief creation, client project requests, active-developer counting, client change requests, friendly degraded-mode messaging, access grants, private replies, stale approval rejection, streamed analysis, session recovery, and report export generation.
 
 
 ---
@@ -292,6 +311,11 @@ The latest verification passed all 62 tests across 13 files, including access gr
 ### Completed
 - JWT authentication, MongoDB/in-memory persistence, saved briefs, and frontend auth routes are implemented and documented across `README.md`, `docs/API.md`, `docs/ARCHITECTURE.md`, and this file.
 - Project management and per-project version control (metadata, filters, named/pinned/restored revisions) are implemented alongside voice guidance, sharing, versioning, and exports.
+- Developer-first role boundaries are enforced server-side: clients answer questions and post lightweight project requests, while only developers run analysis or create and edit briefs.
+- The public `/requests` board and `ClientRequestModel` let clients describe what they want built without exposing emails or user IDs to developers. Developers start their own brief with **Work on this**, and each card shows an aggregate active-developer count.
+- Client review is enforced read-only in both UI and API: clients answer dedicated questions, approve a version, and file separate change requests; all inline scope/parameter editing and brief mutations remain developer-only.
+- Provider failures are abstracted for users: raw HTTP bodies and API-key fragments never appear in the workspace, and unknown API paths return JSON `404`.
+- The semantic action palette is restored (yellow primary, green save, blue share, coral feedback) while keeping the latest layout and components.
 - `JWT_SECRET` is documented in `.env.example` and enforced in production.
 
 ### Current Priorities

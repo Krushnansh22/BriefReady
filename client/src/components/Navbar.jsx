@@ -8,7 +8,8 @@ import {
   ArrowRight,
   UserPlus,
   Settings,
-  FolderKanban
+  FolderKanban,
+  Briefcase
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import ApiSettingsModal from './ApiSettingsModal.jsx';
@@ -69,6 +70,12 @@ export default function Navbar() {
             className={({ isActive }) => `br-nav-link ${isActive ? 'active' : ''}`}
           >
             <FolderKanban size={14} /> Projects
+          </NavLink>
+          <NavLink
+            to="/requests"
+            className={({ isActive }) => `br-nav-link ${isActive ? 'active' : ''}`}
+          >
+            <Briefcase size={14} /> Client Requests
           </NavLink>
         </nav>
 
@@ -134,6 +141,9 @@ export default function Navbar() {
           </NavLink>
           <NavLink to="/briefs" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
             Projects
+          </NavLink>
+          <NavLink to="/requests" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
+            Client Requests
           </NavLink>
           <div className="br-mobile-auth-row">
             {currentUser ? (

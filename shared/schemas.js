@@ -265,6 +265,70 @@ export const AccessGrantSchema = {
   }
 };
 
+export const ClientResponsesSubmitSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['answers'],
+  properties: {
+    respondentName: { type: 'string', maxLength: 80 },
+    answers: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 12,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['questionId', 'answerText'],
+        properties: {
+          questionId: { type: 'string', minLength: 1, maxLength: 120 },
+          questionText: { type: 'string', maxLength: 400 },
+          answerText: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 2000,
+            pattern: '^(?=.*\\S)[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]*$'
+          }
+        }
+      }
+    }
+  }
+};
+
+export const ClientResponseStatusSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['status'],
+  properties: {
+    status: { type: 'string', enum: ['pending', 'applied', 'dismissed'] }
+  }
+};
+
+export const ClientRequestCreateSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['projectTitle', 'summary'],
+  properties: {
+    projectTitle: {
+      type: 'string',
+      minLength: 3,
+      maxLength: 120,
+      pattern: '^(?=.*\\S)[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]*$'
+    },
+    summary: {
+      type: 'string',
+      minLength: 10,
+      maxLength: 2000,
+      pattern: '^(?=.*\\S)[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]*$'
+    },
+    projectType: {
+      type: 'string',
+      enum: ['website', 'mobile_app', 'ui_ux_design', 'api_backend', 'ai_ml', 'general']
+    },
+    budget: { type: 'string', maxLength: 120 },
+    timeline: { type: 'string', maxLength: 120 }
+  }
+};
+
 export const VersionCreateSchema = {
   type: 'object',
   additionalProperties: false,
@@ -321,6 +385,9 @@ export const validateBriefMetaUpdate = ajv.compile(BriefMetaUpdateSchema);
 export const validateDeveloperFeedbackCreate = ajv.compile(DeveloperFeedbackCreateSchema);
 export const validateDeveloperFeedbackStatus = ajv.compile(DeveloperFeedbackStatusSchema);
 export const validateAccessGrant = ajv.compile(AccessGrantSchema);
+export const validateClientResponsesSubmit = ajv.compile(ClientResponsesSubmitSchema);
+export const validateClientResponseStatus = ajv.compile(ClientResponseStatusSchema);
+export const validateClientRequestCreate = ajv.compile(ClientRequestCreateSchema);
 export const validateVersionCreate = ajv.compile(VersionCreateSchema);
 export const validateVersionUpdate = ajv.compile(VersionUpdateSchema);
 export const validateVersionRestore = ajv.compile(VersionRestoreSchema);

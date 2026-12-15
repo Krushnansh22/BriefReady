@@ -23,6 +23,7 @@ Open the read-only sample at `/sample` to see a brief and its evidence without s
 - [The problem](#the-problem)
 - [What BriefReady does](#what-briefready-does)
 - [Reviewing a brief with a client](#reviewing-a-brief-with-a-client)
+  - [For clients](#for-clients)
 - [The four states](#the-four-states)
 - [Core guarantees](#core-guarantees)
 - [Feature highlights](#feature-highlights)
@@ -73,6 +74,17 @@ BriefReady's job is to **separate what the client confirmed, what they said vagu
 5. When open decisions are resolved, save a named version from **Named versions and history**. The invited client can approve that version. The record includes their name, the version, and the time.
 6. In **Finalize brief**, download a PDF or editable Word report with an executive summary, evidence, deliverables, open questions, and decision history.
 
+### For clients
+
+Clients never edit a developer's brief. A client account can:
+
+1. Post a plain-language project request from **Client Requests** (`/requests`), including an optional type, budget, and timeline. Developers browse the public, sanitized board, see how many developers are active on each request, and can start their own brief with **Work on this**.
+2. Open a private review link (`/review/:id`) or a public share link (`/share/:token`) to answer only the dedicated open questions.
+3. Approve a named version once its open decisions are resolved.
+4. Submit a separate **Request a change** note. It goes to the developer for review as feedback and never edits scope, confirmed requirements, deadline, budget, or definition of done.
+
+Client answers stay `pending` until the developer verifies them, and nothing a client submits can promote an item to `Confirmed` on its own.
+
 ## The four states
 
 | State | Meaning | How it is produced |
@@ -110,9 +122,10 @@ These invariants are enforced by deterministic code, not by prompt wording:
 - **One-click evidence highlighting** — jump from a claim to the exact sentence in the original request.
 - **Copy-ready output** — clean Markdown/plain text for the brief, checklist, and client questions, with a selectable fallback if clipboard access is denied.
 - **Privacy controls** — analyses stay in the active browser tab until a signed-in user keeps them: autosave (on by default, toggleable) stores the workspace in that user's own history, and saved briefs are user-scoped in MongoDB.
-- **Graceful degradation** — if AI providers fail, the app falls back to a deterministic rules-only mode and clearly says so.
-- **Accounts and saved briefs** — JWT sign-in, user-scoped saved briefs, optional per-request Gemini or Groq keys, and Client or Developer account roles chosen at registration and sign-in.
+- **Graceful degradation** — if AI providers fail, the app falls back to a deterministic rules-only mode and says so in plain language. Provider HTTP errors and API-key details stay in server logs and are never rendered in the workspace.
+- **Developer-first accounts** — JWT sign-in, user-scoped saved briefs, optional per-request Gemini or Groq keys, and Client or Developer account roles chosen at registration and sign-in. Developer is the default role; only developers create analysed briefs. Clients are external reviewers who answer questions and post a short project request for developers to browse.
 - **Real identity and standard email checks** — registration requires a real name and a standard email address; sign-in can optionally enforce the account's role.
+- **Frictionless demo sign-in** — `/signin` shows seeded developer and client credentials in separate cards, each with one-click sign-in and a fill-credentials helper for judges and testers.
 - **Strict session isolation** — signing out clears resume hints, tab drafts, workspace autosave flags, and opt-in drafts so one account never inherits another's workspace.
 - **Chat-style workspace history** — every analysis is autosaved as one live draft revision; a searchable history drawer and the Projects page group work by recency, show open/confirmed counts, and resume any past project exactly where it left off.
 - **Project management** — each brief becomes a project with a name, type (Website, Mobile App, UI/UX Design, API/Backend, AI/ML, General), status, tags, and a readable version tag; rename, re-type, tag, archive, or delete from one consistent menu.
@@ -120,6 +133,10 @@ These invariants are enforced by deterministic code, not by prompt wording:
 - **Search and filters** — find projects by name, request text, tag, project type, status, or version; search sits above the resume card so the library stays fast to scan.
 - **Voice-enabled guidance** — hands-free read-back of open work, dictated field updates, and spoken question walkthroughs; a 7-second no-speech or post-speech silence window stops listening once, delivers the transcript once, logs every change to the Assumption Ledger, and never grants client authority.
 - **Transparent client sharing** — a revocable `/share/:token` status page with QR handoff, verified client quotes, team decisions, remaining questions, and a version diff. Links expose only sanitized client-facing fields.
+- **Client question answering** — clients type answers to open questions directly on the share page. Answers arrive in the workspace as pending *Client replies*; the developer verifies and applies them to the Assumption Ledger or dismisses them. Nothing is promoted to `Confirmed` automatically.
+- **Client request board** — clients post a short project request from `/requests`; developers browse a public, sanitized board and then create the verified scope in their own workspace. Client accounts cannot create analysed briefs.
+- **Start work from a request** — a developer selects **Work on this** on a public request. The request becomes `in_progress`, its card shows an aggregate active-developer count, and the workspace opens prefilled with the client's title and summary for that developer's own saved brief. Starting twice does not double-count; developer identities stay private.
+- **Read-only client review** — shared clients can answer dedicated questions, approve a named version, and send a separate *Request a change* note. Inline editing of scope, title, deadline, budget, and definition of done is hidden and server writes remain developer-only, so a client review can never silently rewrite confirmed scope.
 - **Shared access list** — signed-in people who open a share link are recorded with name, email, and role; owners can also grant or revoke access directly by registered email.
 - **Developer view and feedback** — a dedicated `/project/:id/developer` view for owners and shared reviewers, with text or voice-transcribed change suggestions and owner-side acknowledge/resolve controls.
 - **Workspace preferences** — project parameters (deadline, budget, definition of done) and workspace settings (allow suggestions, allow voice feedback, default view) are editable from a tabbed settings dialog.
@@ -204,7 +221,8 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │       ├── context/            AuthContext (JWT session state and roles)
 │       ├── hooks/              useVoiceBrief (STT, TTS, MediaRecorder fallback)
 │       ├── pages/              Home, Documentation, How It Works, Workspace,
-│       │                       Projects, Sample, Client Review, Developer View, Shared Status, Sign In, Register
+│       │                       Projects, Client Requests, Sample, Client Review,
+│       │                       Developer View, Shared Status, Sign In, Register
 │       ├── utils/
 │       │   ├── briefHelpers.js Client-side brief compiler and copy formatters
 │       │   ├── budget.js       INR budget ranges and custom-amount formatting
@@ -231,7 +249,7 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │   ├── auth.js                 Register/login handlers and JWT middleware
 │   ├── db.js                   MongoDB connection with in-memory fallback,
 │   │                           filtered library queries, revisions, share tokens
-│   └── models.js               Mongoose User and BriefRecord schemas
+│   └── models.js               Mongoose User, BriefRecord, and ClientRequest schemas
 │
 ├── shared/                     Code shared by client, server, and tests
 │   ├── schemas.js              Ajv schemas for every AI call and API input
@@ -254,6 +272,13 @@ L2 is never shown the original request, only the verified quotation — so it ca
 │   ├── camrd_icqp.test.js
 │   ├── projects_versions.test.js
 │   ├── access_feedback_roles.test.js
+│   ├── client_responses.test.js
+│   ├── client_review.test.js
+│   ├── client_requests.test.js
+│   ├── client_requests_ui.test.js
+│   ├── degraded_reason.test.js
+│   ├── groq_provider.test.js
+│   ├── report_export.test.js
 │   └── voice_version_share.test.js
 │
 ├── docs/                       Extended documentation
@@ -421,8 +446,16 @@ At least one provider key enables **AI-verified mode**. With multiple provider k
 | `POST` | `/api/briefs/:id/versions/:version/restore` | Restore a revision as a new current revision. Requires a Bearer JWT. |
 | `POST` | `/api/briefs/:id/share` | Create/regenerate or revoke a public share link (owner-scoped). Requires a Bearer JWT. |
 | `GET` | `/api/briefs/:id/share-preview` | Owner-only preview of the saved public view. |
+| `GET`, `POST` | `/api/briefs/:id/feedback` | List feedback or add a suggestion. Shared clients use the same route for *Request a change* notes. Requires a Bearer JWT. |
+| `PATCH` | `/api/briefs/:id/feedback/:feedbackId` | Owner acknowledges, resolves, or reopens a feedback entry. Requires a Bearer JWT. |
 | `GET`, `POST` | `/api/briefs/:id/client-review` | Owner and directly invited clients can read the review. Invited clients submit replies and version approvals. |
 | `GET` | `/api/share/:token` | Public, rate-limited, sanitized client status view; returns `404` when revoked. |
+| `POST` | `/api/share/:token/responses` | Clients submit answers to open questions; stored as pending and returned in the sanitized share payload. No auth required. |
+| `GET` | `/api/client-requests` | Public, sanitized board of open client project requests. No auth required. |
+| `GET`, `POST` | `/api/client-requests` (`/mine` for the caller's list) | Clients post a short project request; the public board never exposes emails or user IDs. Posting requires a client Bearer JWT. |
+| `POST` | `/api/client-requests/:id/start` | A developer starts their own brief from a public request; idempotently increments the public active-developer count. Requires a developer Bearer JWT. |
+| `DELETE` | `/api/client-requests/:id` | The owning client removes their project request. |
+| `PATCH` | `/api/briefs/:id/responses/:responseId` | Owner verifies and applies or dismisses a pending client answer. Requires a Bearer JWT. |
 | `POST` | `/api/analyze/recheck` | Re-checks only a pasted client reply and merges verified new items. Requires a Bearer JWT. |
 | `POST` | `/api/voice/transcribe` | Optional server speech-to-text fallback when Web Speech is unavailable. Requires a Bearer JWT. |
 | `DELETE` | `/api/briefs/:id` | Delete one of the signed-in user's saved briefs. Requires a Bearer JWT. |
@@ -453,12 +486,13 @@ BriefReady is built around three zones with different trust levels.
 Additional measures:
 
 - **Protected workspace.** Workspace and project routes require a verified JWT; analysis and example APIs enforce the same requirement server-side.
+- **Role boundaries.** Only developer accounts can run analysis or create, edit, share, or delete briefs. Client accounts read shared briefs, answer only the dedicated open questions, approve a named version, and submit a separate *Request a change* note through feedback. Inline editing is hidden for clients, and every write route remains developer-only. Public request boards strip emails and user IDs.
 - **Scoped persistence.** Account passwords are stored as bcrypt hashes; briefs are associated with their owner. Signed-in workspaces are autosaved to that user's own history by default (toggleable); signed-out analyses are never persisted.
 - **Opt-in local draft.** The browser can save the current request to `localStorage` only when you enable the toggle. A one-click clear removes it.
 - **Rate limiting.** In-memory sliding windows per IP prevent abuse (`429` with `Retry-After` seconds in the message).
 - **Security headers.** `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
 - **Prompt-injection resistance.** Instructions inside the client request are treated as data, there are no tools to hijack, and the verification gates still require evidence before any confirmation.
-- **Safe errors.** Malformed JSON, oversized bodies, empty input, and provider failures all return controlled messages while preserving the user's input in the UI.
+- **Safe errors.** Malformed JSON, oversized bodies, empty input, and provider failures all return controlled messages while preserving the user's input in the UI. Degraded-mode reasons are abstracted to short user-facing text; provider HTTP bodies and API-key details stay in server logs. Unknown `/api/*` paths return a JSON `404` instead of the SPA HTML shell.
 
 ## Testing
 
@@ -466,7 +500,7 @@ Additional measures:
 npm test
 ```
 
-The suite runs with Vitest and covers:
+The suite runs with Vitest (17 files, 83 tests) and covers:
 
 - **API integration** (`tests/api.test.js`) — health, example, empty input, degraded end-to-end analysis, non-project detection, and prompt-injection resistance.
 - **Authentication and persistence** (`tests/auth_briefs.test.js`) — registration, sign-in, session validation, protected content, and user-scoped brief ownership.
@@ -475,6 +509,12 @@ The suite runs with Vitest and covers:
 - **Gaps and questions** (`tests/camrd_icqp.test.js`) — exclusion handling, delegation questions, the 8-question cap, ranking, dependency ordering, and `To be confirmed` placeholders in the compiled brief.
 - **Voice, versions, and sharing** (`tests/voice_version_share.test.js`) — offline voice-intent classification, deterministic revision diffs, versioned save/restore, owner scoping, sanitized public share links, revocation, and incremental follow-up re-checks.
 - **Projects and version management** (`tests/projects_versions.test.js`) — project type mapping, version-tag formatting, tag normalization, owner-scoped text/type/status filters, metadata updates, named/pinned/restored revisions, guarded deletes, and voice silence/no-speech timers.
+- **Client question answering** (`tests/client_responses.test.js`) — anonymous and signed-in submissions, sanitized share payloads, revoked links, empty/oversized/malformed payloads, owner-only apply/dismiss, and the rule that private respondent IDs never leak.
+- **Private client review** (`tests/client_review.test.js`) — scoped review payloads, reply and approval records, stale approval rejection, and owner-only access.
+- **Providers and exports** (`tests/groq_provider.test.js`, `tests/report_export.test.js`) — Groq routing/fallback and PDF/DOCX/Markdown parity from the same report model.
+- **Client requests and role boundaries** (`tests/client_requests.test.js`) — client-only posting, a sanitized public board, active-developer counting, idempotent starts, owner-only deletion, developer/anonymous denial, and developer-only analysed brief creation.
+- **Client request board UI** (`tests/client_requests_ui.test.js`) — a failed first load stays quiet; load errors appear only after an explicit refresh; public cards show the active developer count and a developer sign-in action.
+- **Degraded-mode messaging** (`tests/degraded_reason.test.js`) — raw provider payloads, HTTP codes, and API-key fragments never reach the user-facing reason; rate limits, timeouts, outages, and unknown errors map to short friendly messages.
 
 Tests do not call external AI providers; pipeline tests use `forceDegraded: true`.
 

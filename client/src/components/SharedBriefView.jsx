@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   CheckCircle2,
   UserCheck,
@@ -6,7 +6,8 @@ import {
   HelpCircle,
   Quote,
   ArrowRight,
-  History
+  History,
+  Send
 } from 'lucide-react';
 
 function fmtDate(value) {
@@ -34,9 +35,15 @@ function DiffCard({ label, items, tone }) {
 
 /**
  * Read-only client-facing status view. Shared by the public /share/:token page
- * and the builder's in-workspace Client View preview.
+ * and the builder's in-workspace Client View preview. When `onSubmitAnswers`
+ * is provided, open questions become answerable by the client.
  */
-export default function SharedBriefView({ payload, onQuoteClick, onExport }) {
+export default function SharedBriefView({ payload, onQuoteClick, onExport, onSubmitAnswers, viewerName = '' }) {
+  const [answers, setAnswers] = useState({});
+  const [respondentName, setRespondentName] = useState(viewerName || '');
+  const [submitState, setSubmitState] = useState('idle');
+  const [submitError, setSubmitError] = useState(null);
+
   if (!payload) {
     return (
       <div className="br-card" style={{ padding: 24 }}>
@@ -45,6 +52,7 @@ export default function SharedBriefView({ payload, onQuoteClick, onExport }) {
     );
   }
 
+  const interactive = typeof onSubmitAnswers === 'function';
   const counts = payload.counts || {};
   const overview = payload.brief?.overview || {};
   const confirmed = payload.confirmedItems || [];
@@ -54,7 +62,46 @@ export default function SharedBriefView({ payload, onQuoteClick, onExport }) {
   const unclear = payload.unclearItems || [];
   const missing = payload.missingEssentials || [];
   const questions = payload.questions || [];
+  const clientResponses = payload.clientResponses || [];
   const diff = payload.diff;
+
+  function responseForQuestion(question) {
+    const keys = [question.id, question.displayId].filter(Boolean);
+    return (
+      clientResponses.find((response) => keys.includes(response.questionId)) || null
+    );
+  }
+
+  const answerableQuestions = questions.filter((question) => !responseForQuestion(question));
+  const hasDraftAnswer = answerableQuestions.some(
+    (question) => (answers[question.id || question.displayId] || '').trim().length > 0
+  );
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    if (!interactive || submitState === 'sending') return;
+    const submitted = answerableQuestions
+      .map((question) => ({
+        questionId: question.id || question.displayId,
+        questionText: question.question || '',
+        answerText: (answers[question.id || question.displayId] || '').trim()
+      }))
+      .filter((answer) => answer.answerText.length > 0);
+    if (submitted.length === 0) {
+      setSubmitError('Type an answer to at least one question before sending.');
+      return;
+    }
+    setSubmitState('sending');
+    setSubmitError(null);
+    try {
+      await onSubmitAnswers({ answers: submitted, respondentName: respondentName.trim() });
+      setAnswers({});
+      setSubmitState('success');
+    } catch (err) {
+      setSubmitState('error');
+      setSubmitError(err.message || 'Could not send your answers. Please try again.');
+    }
+  }
 
   return (
     <div className="br-shared-view">
@@ -233,21 +280,98 @@ export default function SharedBriefView({ payload, onQuoteClick, onExport }) {
         <section className="br-card br-shared-section">
           <div className="br-card-header">
             <strong>Questions for the client</strong>
-            <span className="br-badge br-badge-mono">{questions.length} ranked</span>
+            <span className="br-badge br-badge-mono">
+              {interactive && answerableQuestions.length > 0
+                ? `${answerableQuestions.length} to answer`
+                : `${questions.length} ranked`}
+            </span>
           </div>
-          <div className="br-card-body">
+          <form className="br-card-body" onSubmit={handleSubmit}>
             <ol className="br-shared-questions">
-              {questions.map((question) => (
-                <li key={question.displayId || question.id}>
-                  <div>
-                    <span className="br-badge br-badge-mono">{question.priorityBand}</span>{' '}
-                    {question.question}
-                  </div>
-                  <div className="br-muted-note">{question.whyItMatters}</div>
-                </li>
-              ))}
+              {questions.map((question) => {
+                const questionKey = question.id || question.displayId;
+                const response = responseForQuestion(question);
+                return (
+                  <li key={question.displayId || question.id}>
+                    <div>
+                      <span className="br-badge br-badge-mono">{question.priorityBand}</span>{' '}
+                      {question.question}
+                    </div>
+                    <div className="br-muted-note">{question.whyItMatters}</div>
+                    {response ? (
+                      <div className="br-quote-box" style={{ marginTop: 8 }}>
+                        <strong>
+                          {response.status === 'applied'
+                            ? 'Applied to brief'
+                            : 'Submitted · Awaiting developer review'}
+                        </strong>
+                        <div>{response.answerText}</div>
+                        {response.respondentName && (
+                          <div className="br-muted-note">— {response.respondentName}</div>
+                        )}
+                      </div>
+                    ) : interactive ? (
+                      <div style={{ marginTop: 8 }}>
+                        <label className="br-field-label" htmlFor={`answer-${questionKey}`}>
+                          Your answer
+                        </label>
+                        <textarea
+                          id={`answer-${questionKey}`}
+                          className="br-textarea"
+                          rows={2}
+                          maxLength={2000}
+                          placeholder="Type your answer for the developer…"
+                          value={answers[questionKey] || ''}
+                          onChange={(e) =>
+                            setAnswers((prev) => ({ ...prev, [questionKey]: e.target.value }))
+                          }
+                          disabled={submitState === 'sending'}
+                        />
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ol>
-          </div>
+
+            {interactive && answerableQuestions.length > 0 && (
+              <div style={{ marginTop: 12, display: 'grid', gap: 8 }}>
+                <label className="br-field-label" htmlFor="client-respondent-name">
+                  Your name (optional)
+                </label>
+                <input
+                  id="client-respondent-name"
+                  className="br-input"
+                  type="text"
+                  maxLength={80}
+                  placeholder="Name shown to the developer"
+                  value={respondentName}
+                  onChange={(e) => setRespondentName(e.target.value)}
+                  disabled={submitState === 'sending'}
+                />
+                {submitError && (
+                  <div className="br-banner br-banner-error" role="alert">
+                    <span>{submitError}</span>
+                  </div>
+                )}
+                {submitState === 'success' && (
+                  <div className="br-banner br-banner-blue" role="status">
+                    <span>Answers sent. The developer will review them before anything is applied.</span>
+                  </div>
+                )}
+                <div>
+                  <button
+                    type="submit"
+                    className="br-btn br-btn-primary"
+                    disabled={submitState === 'sending' || !hasDraftAnswer}
+                  >
+                    <Send size={14} />{' '}
+                    {submitState === 'sending' ? 'Sending…' : 'Send Answers to Developer'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
         </section>
       )}
 

@@ -32,7 +32,11 @@ export default function DeveloperFeedbackPanel({
   isOwner = false,
   allowSuggestions = true,
   allowVoice = true,
-  onFeedbackChange
+  onFeedbackChange,
+  title = 'Developer feedback',
+  tag = 'REVIEW',
+  submitLabel = 'Submit feedback',
+  note = ''
 }) {
   const [feedback, setFeedback] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -167,12 +171,12 @@ export default function DeveloperFeedbackPanel({
   const openCount = feedback.filter((entry) => entry.status === 'open').length;
 
   return (
-    <div className="br-card br-feedback-panel" aria-label="Developer feedback">
+    <div className="br-card br-feedback-panel" aria-label={title}>
       <div className="br-card-header">
         <div>
-          <span className="br-mono-tag">REVIEW</span>
+          <span className="br-mono-tag">{tag}</span>
           <strong style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <MessageSquarePlus size={15} /> Developer feedback
+            <MessageSquarePlus size={15} /> {title}
           </strong>
         </div>
         <span className="br-badge br-badge-mono">
@@ -253,7 +257,7 @@ export default function DeveloperFeedbackPanel({
               <button
                 type="button"
                 className="br-btn br-btn-sm br-icon-btn"
-                onClick={() => voice.speak('New developer feedback')}
+                onClick={() => voice.speak(`New ${title.toLowerCase()}`)}
                 disabled={!voice.ttsSupported}
                 aria-label="Read the feedback form aloud"
                 title="Read aloud"
@@ -265,8 +269,8 @@ export default function DeveloperFeedbackPanel({
                   <Square size={12} /> Stop
                 </button>
               )}
-              <button type="submit" className="br-btn br-btn-sm br-btn-primary" disabled={submitting}>
-                <Send size={13} /> {submitting ? 'Sending…' : 'Submit feedback'}
+              <button type="submit" className="br-btn br-btn-sm br-btn-feedback" disabled={submitting}>
+                <Send size={13} /> {submitting ? 'Sending…' : submitLabel}
               </button>
             </div>
 
@@ -281,9 +285,10 @@ export default function DeveloperFeedbackPanel({
               </p>
             )}
             <p className="br-muted-note" style={{ margin: 0 }}>
-              {source === 'voice'
-                ? 'This note will be tagged as voice feedback.'
-                : 'Feedback is saved with your name and role so the client knows who suggested it.'}
+              {note ||
+                (source === 'voice'
+                  ? 'This note will be tagged as voice feedback.'
+                  : 'Feedback is saved with your name and role so the client knows who suggested it.')}
             </p>
           </form>
         )}

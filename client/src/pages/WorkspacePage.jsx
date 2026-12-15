@@ -29,6 +29,7 @@ import {
   FileDown,
   ArrowRight,
   Code2,
+  Briefcase,
   Users
 } from 'lucide-react';
 import {
@@ -130,9 +131,11 @@ export default function WorkspacePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const briefParam = searchParams.get('brief');
   const isNewRequest = searchParams.get('new') === '1';
+  const sourceRequestParam = searchParams.get('request');
   const [requestText, setRequestText] = useState('');
   const [saveDraftOptIn, setSaveDraftOptIn] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadingStageIdx, setLoadingStageIdx] = useState(0);
   const [restoringBrief, setRestoringBrief] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
   const [analysisStage, setAnalysisStage] = useState(null);
@@ -174,6 +177,7 @@ export default function WorkspacePage() {
   const [currentVersion, setCurrentVersion] = useState(1);
   const [versions, setVersions] = useState([]);
   const [projectTitle, setProjectTitle] = useState('');
+  const [sourceClientRequest, setSourceClientRequest] = useState(null);
   const [projectMeta, setProjectMeta] = useState({ ...EMPTY_PROJECT_META });
   const [showProjectSettings, setShowProjectSettings] = useState(false);
   const [projectMetaBusy, setProjectMetaBusy] = useState(false);
@@ -201,6 +205,9 @@ export default function WorkspacePage() {
   const [workspaceSettings, setWorkspaceSettings] = useState({});
   const [accessList, setAccessList] = useState([]);
   const [accessError, setAccessError] = useState(null);
+  const [clientResponses, setClientResponses] = useState([]);
+  const [clientResponseBusy, setClientResponseBusy] = useState(null);
+  const [clientResponseError, setClientResponseError] = useState(null);
 
   // Chat-style workspace history
   const [showHistory, setShowHistory] = useState(false);
@@ -239,9 +246,10 @@ export default function WorkspacePage() {
       projectTitle: projectTitle || deriveProjectTitle(result, userOverrides),
       versions,
       currentVersion,
-      shareUpdatedAt: shareState.shareUpdatedAt
+      shareUpdatedAt: shareState.shareUpdatedAt,
+      clientResponses
     });
-  }, [result, userOverrides, assumptionLedger, projectTitle, versions, currentVersion, shareState.shareUpdatedAt]);
+  }, [result, userOverrides, assumptionLedger, projectTitle, versions, currentVersion, shareState.shareUpdatedAt, clientResponses]);
 
   function fingerprintBrief(resultValue, overrides = {}, ledger = []) {
     if (!resultValue) return '';
@@ -283,6 +291,7 @@ export default function WorkspacePage() {
     setIsOwner(record.isOwner !== false);
     setAccessRole(record.accessRole || (record.isOwner === false ? 'viewer' : 'owner'));
     setWorkspaceSettings(record.workspaceSettings || {});
+    setClientResponses(Array.isArray(record.clientResponses) ? record.clientResponses : []);
     setShareState({
       shareEnabled: Boolean(record.shareEnabled),
       shareToken: record.shareToken || null,
@@ -660,6 +669,7 @@ export default function WorkspacePage() {
           setIsOwner(record.isOwner !== false);
           setAccessRole(record.accessRole || (record.isOwner === false ? 'viewer' : 'owner'));
           setWorkspaceSettings(record.workspaceSettings || {});
+          setClientResponses(Array.isArray(record.clientResponses) ? record.clientResponses : []);
           setLiveAnnouncement(`Opened ${record.projectTitle || 'saved request'}.`);
         }
         setShowHistory(false);
@@ -696,8 +706,39 @@ export default function WorkspacePage() {
       setActiveBriefId(null);
       setCurrentVersion(1);
       setVersions([]);
+      setProjectTitle('');
+      setSourceClientRequest(null);
       setSearchParams({}, { replace: true });
-      return;
+      if (!sourceRequestParam) return;
+      let cancelled = false;
+      (async () => {
+        try {
+          const res = await fetch(
+            `/api/client-requests/${encodeURIComponent(sourceRequestParam)}`
+          );
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'Could not load that project request.');
+          if (cancelled) return;
+          const request = data.request || {};
+          setRequestText(request.summary || '');
+          setProjectTitle(request.projectTitle || '');
+          setSourceClientRequest({
+            id: request.id,
+            projectTitle: request.projectTitle || '',
+            clientName: request.clientName || 'Client',
+            projectType: request.projectType || 'general'
+          });
+        } catch (err) {
+          if (!cancelled) {
+            setErrorMsg(
+              err.message || 'Could not load that project request. You can still paste it manually.'
+            );
+          }
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
     }
     // A project URL is authoritative; let the deep-link effect fetch it.
     if (briefParam) return;
@@ -810,6 +851,11 @@ export default function WorkspacePage() {
     if (e) e.preventDefault();
     setErrorMsg(null);
 
+    if (currentUser?.role === 'client') {
+      navigate('/requests');
+      return;
+    }
+
     if (!requestText.trim()) {
       setErrorMsg('Please paste a client project request before analyzing.');
       return;
@@ -848,10 +894,12 @@ export default function WorkspacePage() {
         setActiveBriefId(null);
         setCurrentVersion(1);
         setVersions([]);
-        setProjectTitle(deriveProjectTitle(data, {}));
+        setProjectTitle(
+          sourceClientRequest?.projectTitle || deriveProjectTitle(data, {})
+        );
         setProjectMeta(
           projectMetaFromRecord({
-            projectType: undefined,
+            projectType: sourceClientRequest?.projectType,
             domains: data.context?.domains,
             rawPrompt: data.originalRequest,
             currentVersion: 1
@@ -1096,6 +1144,7 @@ export default function WorkspacePage() {
     setCurrentVersion(1);
     setVersions([]);
     setProjectTitle('');
+    setSourceClientRequest(null);
     setProjectMeta({ ...EMPTY_PROJECT_META });
     setShowProjectSettings(false);
     setProjectMetaError(null);
@@ -1442,6 +1491,104 @@ export default function WorkspacePage() {
     return () => controller.abort();
   }, [incomingReplyId, activeBriefId, briefParam, authToken, isOwner, restoringBrief]);
 
+  const pendingClientResponses = useMemo(
+    () => clientResponses.filter((response) => response.status === 'pending'),
+    [clientResponses]
+  );
+
+  function applyClientAnswerToBrief(response) {
+    if (!result) return;
+    const allQuestions = [...questions, ...(Array.isArray(result.questions) ? result.questions : [])];
+    const question = allQuestions.find(
+      (item) => item.id === response.questionId || item.displayId === response.questionId
+    );
+    const resolvedId = question?.linkedItemIds?.[0] || response.questionId;
+    const label = response.questionText || question?.question || 'Client answer';
+    const entry = {
+      id: `LED-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+      field: label,
+      value: response.answerText,
+      reason: 'Client replied via the shared link',
+      resolvedId,
+      source: 'client_reply',
+      timestamp: new Date().toLocaleString()
+    };
+    setAssumptionLedger((prev) => [entry, ...prev]);
+
+    if (question?.fieldId === 'gen_deadline') {
+      setUserOverrides((prev) => ({ ...prev, targetDeadline: response.answerText }));
+    } else if (question?.fieldId === 'gen_budget') {
+      setUserOverrides((prev) => ({ ...prev, budget: response.answerText }));
+    } else if (question?.fieldId === 'gen_definition_of_done') {
+      setUserOverrides((prev) => ({ ...prev, definitionOfDone: response.answerText }));
+    }
+
+    setResult((prev) => {
+      if (!prev) return prev;
+      const newUserItem = {
+        id: `USR-${question?.fieldId || response.questionId}`,
+        category: 'deliverable',
+        description: `${label} — ${response.answerText}`,
+        priority: 'must',
+        status: 'user_confirmed',
+        reasonCode: 'USER_CONFIRMED',
+        reasonText: 'Client reply verified and applied by the developer',
+        origin: 'user_decision',
+        evidence: { quote: '', start: -1, end: -1 }
+      };
+      const exists = prev.items.some((item) => item.id === newUserItem.id);
+      return {
+        ...prev,
+        items: exists
+          ? prev.items.map((item) => (item.id === newUserItem.id ? newUserItem : item))
+          : [...prev.items, newUserItem]
+      };
+    });
+    setLiveAnnouncement(`Applied the client reply for “${label}”.`);
+  }
+
+  async function updateClientResponse(response, status) {
+    if (!isOwner || !activeBriefId) {
+      setClientResponseError('Save the brief before reviewing client replies.');
+      return;
+    }
+    if (clientResponseBusy) return;
+    setClientResponseBusy(response.id);
+    setClientResponseError(null);
+    try {
+      const res = await fetch(
+        `/api/briefs/${encodeURIComponent(activeBriefId)}/responses/${encodeURIComponent(response.id)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`
+          },
+          body: JSON.stringify({ status })
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not update this client reply.');
+      if (Array.isArray(data.clientResponses)) setClientResponses(data.clientResponses);
+      setLiveAnnouncement(
+        status === 'applied' ? 'Client reply applied to the brief.' : 'Client reply dismissed.'
+      );
+    } catch (err) {
+      setClientResponseError(err.message || 'Could not update this client reply.');
+    } finally {
+      setClientResponseBusy(null);
+    }
+  }
+
+  async function handleVerifyClientResponse(response) {
+    applyClientAnswerToBrief(response);
+    await updateClientResponse(response, 'applied');
+  }
+
+  async function handleDismissClientResponse(response) {
+    await updateClientResponse(response, 'dismissed');
+  }
+
   async function handleExport(kind) {
     if (!result || exportBusy) return;
     setExportBusy(kind);
@@ -1574,8 +1721,30 @@ export default function WorkspacePage() {
           </section>
         )}
 
-        {/* Input View */}
-        {!result && !loading && !restoringBrief && (
+        {/* Client landing: clients cannot create analysed briefs. */}
+        {!result && !loading && !restoringBrief && currentUser?.role === 'client' && (
+          <section className="br-input-shell" aria-label="Client project request">
+            <div className="br-card br-card-body">
+              <span className="br-mono-tag">CLIENT ACCOUNT</span>
+              <h2 style={{ margin: '0.35rem 0' }}>Tell developers what you need built</h2>
+              <p className="br-muted-note">
+                Clients post a short project request instead of creating an analysed brief. Developers
+                browse those requests, then build the verified scope in their workspace.
+              </p>
+              <div className="br-hero-ctas" style={{ marginTop: 14 }}>
+                <Link to="/requests" className="br-btn br-btn-primary">
+                  Post a project request <ArrowRight size={15} />
+                </Link>
+                <Link to="/briefs" className="br-btn">
+                  View shared briefs
+                </Link>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Input View (contributors only) */}
+        {!result && !loading && !restoringBrief && currentUser?.role !== 'client' && (
           <section className="br-input-shell" aria-label="Paste client project request">
             {resumeHint && (
               <div className="br-banner br-banner-blue br-resume-banner" role="status">
@@ -1619,6 +1788,19 @@ export default function WorkspacePage() {
               <div className="br-banner br-banner-red" role="alert">
                 <AlertTriangle size={18} style={{ flexShrink: 0 }} />
                 <div>{errorMsg}</div>
+              </div>
+            )}
+
+            {sourceClientRequest && (
+              <div className="br-banner br-banner-blue" role="status">
+                <Briefcase size={16} />
+                <span>
+                  Creating your own brief from <strong>{sourceClientRequest.projectTitle}</strong>,
+                  posted by {sourceClientRequest.clientName} on the public request board. The brief
+                  belongs to your account — other developers can start their own separate brief.
+                  {' '}
+                  <Link to="/requests">Back to requests</Link>
+                </span>
               </div>
             )}
 
@@ -2022,9 +2204,25 @@ export default function WorkspacePage() {
                   <div className="br-banner br-banner-blue" role="status" style={{ marginBottom: '0.75rem' }}>
                     <Eye size={16} />
                     <span>
-                      This project is shared with you as a read-only {accessRole === 'developer' ? 'developer' : 'reviewer'}.
-                      You can review the brief and submit feedback, but only the owner can edit it.
+                      This project is shared with you as a read-only {accessRole === 'developer' ? 'developer' : 'client reviewer'}.
+                      You can answer the developer's questions and request changes below, but only the owner can edit the brief.
                     </span>
+                  </div>
+                )}
+
+                {!isOwner && activeBriefId && (
+                  <div style={{ marginBottom: '0.75rem' }}>
+                    <DeveloperFeedbackPanel
+                      briefId={activeBriefId}
+                      authToken={authToken}
+                      isOwner={false}
+                      allowSuggestions
+                      allowVoice={workspaceSettings.allowVoiceFeedback !== false}
+                      title="Request a change"
+                      tag="CLIENT REVIEW"
+                      submitLabel="Send change request"
+                      note="Your request goes to the developer for review. It never edits the brief or changes confirmed scope."
+                    />
                   </div>
                 )}
 
@@ -2143,23 +2341,25 @@ export default function WorkspacePage() {
                                       <Eye size={13} /> Show in request
                                     </button>
                                   )}
-                                  <button
-                                    type="button"
-                                    className="br-btn br-btn-sm"
-                                    onClick={() =>
-                                      startEditing({
-                                        type: 'item',
-                                        id: item.id,
-                                        currentVal: item.description,
-                                        label: item.category
-                                      })
-                                    }
-                                  >
-                                    <Edit3 size={13} /> Resolve / Accept as User-confirmed
-                                  </button>
+                                  {isOwner && (
+                                    <button
+                                      type="button"
+                                      className="br-btn br-btn-sm"
+                                      onClick={() =>
+                                        startEditing({
+                                          type: 'item',
+                                          id: item.id,
+                                          currentVal: item.description,
+                                          label: item.category
+                                        })
+                                      }
+                                    >
+                                      <Edit3 size={13} /> Resolve / Accept as User-confirmed
+                                    </button>
+                                  )}
                                 </div>
 
-                                {editingTarget?.id === item.id && (
+                                {isOwner && editingTarget?.id === item.id && (
                                   <form className="br-inline-form" onSubmit={submitEdit}>
                                     <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>
                                       Your clarified decision (recorded as User-confirmed):
@@ -2240,24 +2440,26 @@ export default function WorkspacePage() {
                                 <div className="br-reason-line">
                                   <strong>Why it matters:</strong> {gap.whyItMatters}
                                 </div>
-                                <div className="br-req-actions">
-                                  <button
-                                    type="button"
-                                    className="br-btn br-btn-sm"
-                                    onClick={() =>
-                                      startEditing({
-                                        type: 'gap',
-                                        id: gap.id,
-                                        currentVal: '',
-                                        label: gap.label
-                                      })
-                                    }
-                                  >
-                                    <Edit3 size={13} /> Record Your Decision
-                                  </button>
-                                </div>
+                                {isOwner && (
+                                  <div className="br-req-actions">
+                                    <button
+                                      type="button"
+                                      className="br-btn br-btn-sm"
+                                      onClick={() =>
+                                        startEditing({
+                                          type: 'gap',
+                                          id: gap.id,
+                                          currentVal: '',
+                                          label: gap.label
+                                        })
+                                      }
+                                    >
+                                      <Edit3 size={13} /> Record Your Decision
+                                    </button>
+                                  </div>
+                                )}
 
-                                {editingTarget?.id === gap.id && (
+                                {isOwner && editingTarget?.id === gap.id && (
                                   <form className="br-inline-form" onSubmit={submitEdit}>
                                     <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>
                                       Decision / Assumption for "{gap.label}":
@@ -2446,20 +2648,22 @@ export default function WorkspacePage() {
                               <h3 style={{ margin: 0, fontSize: '1.08rem' }}>
                                 {deriveProjectTitle(result, userOverrides)}
                               </h3>
-                              <button
-                                type="button"
-                                className="br-btn br-btn-sm"
-                                onClick={() =>
-                                  startEditing({
-                                    type: 'field',
-                                    id: 'projectTitle',
-                                    currentVal: deriveProjectTitle(result, userOverrides),
-                                    label: 'Project Title'
-                                  })
-                                }
-                              >
-                                <Edit3 size={12} /> Rename
-                              </button>
+                              {isOwner && (
+                                <button
+                                  type="button"
+                                  className="br-btn br-btn-sm"
+                                  onClick={() =>
+                                    startEditing({
+                                      type: 'field',
+                                      id: 'projectTitle',
+                                      currentVal: deriveProjectTitle(result, userOverrides),
+                                      label: 'Project Title'
+                                    })
+                                  }
+                                >
+                                  <Edit3 size={12} /> Rename
+                                </button>
+                              )}
                             </div>
 
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '0.6rem', marginTop: '0.7rem' }}>
@@ -2468,25 +2672,27 @@ export default function WorkspacePage() {
                                 <div style={{ fontWeight: 700, fontSize: '0.88rem', marginTop: '0.15rem' }}>
                                   {userOverrides.targetDeadline || result.brief.overview.targetDeadline.value}
                                 </div>
-                                <button
-                                  type="button"
-                                  className="br-btn br-btn-sm"
-                                  style={{ marginTop: '0.4rem' }}
-                                  onClick={() =>
-                                    startEditing({
-                                      type: 'field',
-                                      id: 'targetDeadline',
-                                      currentVal:
-                                        userOverrides.targetDeadline ||
-                                        (result.brief.overview.targetDeadline.status === 'confirmed'
-                                          ? result.brief.overview.targetDeadline.value
-                                          : ''),
-                                      label: 'Target Deadline'
-                                    })
-                                  }
-                                >
-                                  <Edit3 size={11} /> Edit
-                                </button>
+                                {isOwner && (
+                                  <button
+                                    type="button"
+                                    className="br-btn br-btn-sm"
+                                    style={{ marginTop: '0.4rem' }}
+                                    onClick={() =>
+                                      startEditing({
+                                        type: 'field',
+                                        id: 'targetDeadline',
+                                        currentVal:
+                                          userOverrides.targetDeadline ||
+                                          (result.brief.overview.targetDeadline.status === 'confirmed'
+                                            ? result.brief.overview.targetDeadline.value
+                                            : ''),
+                                        label: 'Target Deadline'
+                                      })
+                                    }
+                                  >
+                                    <Edit3 size={11} /> Edit
+                                  </button>
+                                )}
                               </div>
 
                               <div className="br-req-card">
@@ -2494,25 +2700,27 @@ export default function WorkspacePage() {
                                 <div style={{ fontWeight: 700, fontSize: '0.88rem', marginTop: '0.15rem' }}>
                                   {userOverrides.budget || result.brief.overview.budget.value}
                                 </div>
-                                <button
-                                  type="button"
-                                  className="br-btn br-btn-sm"
-                                  style={{ marginTop: '0.4rem' }}
-                                  onClick={() =>
-                                    startEditing({
-                                      type: 'field',
-                                      id: 'budget',
-                                      currentVal:
-                                        userOverrides.budget ||
-                                        (result.brief.overview.budget.status === 'confirmed'
-                                          ? result.brief.overview.budget.value
-                                          : ''),
-                                      label: 'Budget'
-                                    })
-                                  }
-                                >
-                                  <Edit3 size={11} /> Edit
-                                </button>
+                                {isOwner && (
+                                  <button
+                                    type="button"
+                                    className="br-btn br-btn-sm"
+                                    style={{ marginTop: '0.4rem' }}
+                                    onClick={() =>
+                                      startEditing({
+                                        type: 'field',
+                                        id: 'budget',
+                                        currentVal:
+                                          userOverrides.budget ||
+                                          (result.brief.overview.budget.status === 'confirmed'
+                                            ? result.brief.overview.budget.value
+                                            : ''),
+                                        label: 'Budget'
+                                      })
+                                    }
+                                  >
+                                    <Edit3 size={11} /> Edit
+                                  </button>
+                                )}
                               </div>
 
                               <div className="br-req-card">
@@ -2520,25 +2728,27 @@ export default function WorkspacePage() {
                                 <div style={{ fontWeight: 700, fontSize: '0.88rem', marginTop: '0.15rem' }}>
                                   {userOverrides.definitionOfDone || 'To be confirmed'}
                                 </div>
-                                <button
-                                  type="button"
-                                  className="br-btn br-btn-sm"
-                                  style={{ marginTop: '0.4rem' }}
-                                  onClick={() =>
-                                    startEditing({
-                                      type: 'field',
-                                      id: 'definitionOfDone',
-                                      currentVal: userOverrides.definitionOfDone || '',
-                                      label: 'Definition of Done'
-                                    })
-                                  }
-                                >
-                                  <Edit3 size={11} /> Edit
-                                </button>
+                                {isOwner && (
+                                  <button
+                                    type="button"
+                                    className="br-btn br-btn-sm"
+                                    style={{ marginTop: '0.4rem' }}
+                                    onClick={() =>
+                                      startEditing({
+                                        type: 'field',
+                                        id: 'definitionOfDone',
+                                        currentVal: userOverrides.definitionOfDone || '',
+                                        label: 'Definition of Done'
+                                      })
+                                    }
+                                  >
+                                    <Edit3 size={11} /> Edit
+                                  </button>
+                                )}
                               </div>
                             </div>
 
-                            {editingTarget?.type === 'field' && (
+                            {isOwner && editingTarget?.type === 'field' && (
                               <form className="br-inline-form" onSubmit={submitEdit}>
                                 <label style={{ fontSize: '0.8rem', fontWeight: 600 }}>
                                   Update {editingTarget.label}:
@@ -2672,12 +2882,89 @@ export default function WorkspacePage() {
                   </div>
                 )}
 
+                {/* Client replies submitted from the public share link */}
+                {activeTab === 'questions' && (
+                  <div className="br-card" style={{ marginBottom: '0.75rem' }}>
+                    <div className="br-card-header">
+                      <div>
+                        <strong>Client replies</strong>
+                        <div style={{ fontSize: '0.8rem', color: 'var(--ink-secondary)' }}>
+                          Answers submitted from the share link stay pending until you verify them.
+                        </div>
+                      </div>
+                      <span className={`br-badge ${pendingClientResponses.length > 0 ? 'br-badge-user' : 'br-badge-mono'}`}>
+                        {pendingClientResponses.length} pending
+                      </span>
+                    </div>
+                    <div className="br-card-body">
+                      {clientResponseError && (
+                        <div className="br-banner br-banner-error" role="alert">
+                          <span>{clientResponseError}</span>
+                        </div>
+                      )}
+                      {clientResponses.filter((response) => response.status !== 'dismissed').length === 0 ? (
+                        <p className="br-muted-note" style={{ margin: 0 }}>
+                          No client replies yet. Share the brief link so the client can answer open questions.
+                        </p>
+                      ) : (
+                        <div className="br-item-list">
+                          {clientResponses
+                            .filter((response) => response.status !== 'dismissed')
+                            .map((response) => (
+                              <article key={response.id} className="br-req-card">
+                                <div className="br-req-top">
+                                  <span className="br-badge br-badge-mono">
+                                    {response.respondentName || 'Client'}
+                                  </span>
+                                  <span className={`br-badge ${response.status === 'applied' ? 'br-badge-confirmed' : 'br-badge-user'}`}>
+                                    {response.status === 'applied' ? 'Applied to brief' : 'Awaiting your review'}
+                                  </span>
+                                </div>
+                                {response.questionText && (
+                                  <div className="br-reason-line">
+                                    <strong>Question:</strong> {response.questionText}
+                                  </div>
+                                )}
+                                <p className="br-req-desc">{response.answerText}</p>
+                                {isOwner && response.status === 'pending' && (
+                                  <div className="br-filter-options" style={{ marginTop: 8 }}>
+                                    <button
+                                      type="button"
+                                      className="br-btn br-btn-sm br-btn-primary"
+                                      disabled={clientResponseBusy === response.id}
+                                      onClick={() => handleVerifyClientResponse(response)}
+                                    >
+                                      <UserCheck size={14} /> Verify &amp; Apply
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="br-btn br-btn-sm"
+                                      disabled={clientResponseBusy === response.id}
+                                      onClick={() => handleDismissClientResponse(response)}
+                                    >
+                                      Dismiss
+                                    </button>
+                                  </div>
+                                )}
+                              </article>
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* TAB 3: Ranked Client Questions (<= 8) */}
                 {activeTab === 'questions' && (
                   <div className="br-card">
                     <div className="br-card-header">
                       <div>
                         <strong>Questions for the client</strong>
+                        {pendingClientResponses.length > 0 && (
+                          <span className="br-badge br-badge-user" style={{ marginLeft: 8 }}>
+                            {pendingClientResponses.length} client {pendingClientResponses.length === 1 ? 'reply' : 'replies'}
+                          </span>
+                        )}
                         <div style={{ fontSize: '0.8rem', color: 'var(--ink-secondary)' }}>
                           Ask these in order to resolve the decisions with the most impact.
                         </div>

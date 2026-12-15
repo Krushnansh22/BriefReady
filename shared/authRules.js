@@ -15,7 +15,29 @@ export const ACCOUNT_ROLE_LABELS = Object.freeze({
   developer: 'Developer'
 });
 
-export function normalizeAccountRole(value, fallback = 'client') {
+/**
+ * Demo developer account seeded outside production so judges and testers can
+ * sign in immediately without registering. Never used for real user data.
+ */
+export const DEMO_ACCOUNT = Object.freeze({
+  name: 'Demo Developer',
+  email: 'demo@briefready.app',
+  password: 'demo1234',
+  role: 'developer'
+});
+
+/**
+ * Demo client account for testing the reviewer side: shared-brief viewing and
+ * answering developer questions. Seeded alongside the demo developer.
+ */
+export const DEMO_CLIENT_ACCOUNT = Object.freeze({
+  name: 'Demo Client',
+  email: 'client@briefready.app',
+  password: 'client1234',
+  role: 'client'
+});
+
+export function normalizeAccountRole(value, fallback = 'developer') {
   const clean = String(value || '').trim().toLowerCase();
   if (ACCOUNT_ROLES.includes(clean)) return clean;
   if (clean === 'user' || clean === 'admin') return clean;
@@ -40,5 +62,5 @@ export function isRealName(value) {
 }
 
 export function accountRoleLabel(role) {
-  return ACCOUNT_ROLE_LABELS[role] || 'Client';
+  return ACCOUNT_ROLE_LABELS[role] || 'Developer';
 }

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import SharedBriefView from '../components/SharedBriefView.jsx';
 import ConfirmDialog from '../components/ConfirmDialog.jsx';
+import DeveloperFeedbackPanel from '../components/DeveloperFeedbackPanel.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function ClientReviewPage() {
@@ -108,6 +109,22 @@ export default function ClientReviewPage() {
           <SharedBriefView payload={review.draft} />
         </details>
       </section>
+
+      {!isOwner && (
+        <section className="br-review-section">
+          <DeveloperFeedbackPanel
+            briefId={id}
+            authToken={authToken}
+            isOwner={false}
+            allowSuggestions
+            allowVoice={false}
+            title="Request a change"
+            tag="CLIENT REVIEW"
+            submitLabel="Send change request"
+            note="Your request goes to the developer for review. It never edits the brief or changes confirmed scope."
+          />
+        </section>
+      )}
 
       <section className="br-card br-card-body br-review-section">
         <h2>Scope approval</h2>

@@ -5,13 +5,13 @@ import { createApp } from '../server/index.js';
 describe('Private client review', () => {
   it('requires a direct invite, collects replies, and keeps approval tied to the reviewed version', async () => {
     const app = createApp();
-    async function register(name, email) {
-      const response = await request(app).post('/api/auth/register').send({ name, email, password: 'test-password' });
+    async function register(name, email, role) {
+      const response = await request(app).post('/api/auth/register').send({ name, email, password: 'test-password', role });
       expect(response.status).toBe(201);
       return response.body.token;
     }
-    const owner = await register('Review Owner', 'review-owner@example.com');
-    const client = await register('Review Client', 'review-client@example.com');
+    const owner = await register('Review Owner', 'review-owner@example.com', 'developer');
+    const client = await register('Review Client', 'review-client@example.com', 'client');
     const originalRequest = 'Create a bakery website.';
     const result = {
       originalRequest, context: { domains: ['web'] }, items: [], missingEssentials: [],
