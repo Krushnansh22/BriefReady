@@ -404,6 +404,10 @@ curl -X POST http://localhost:3001/api/analyze \
 
 > Values in the example are illustrative. Real counts, IDs, and quotes depend on the input and provider output.
 
+### Streaming progress
+
+Set `Accept: application/x-ndjson` to receive one JSON object per line. The server emits `{ "stage": "extract" }`, then `verify` and `gaps`, followed by `{ "result": { ... } }` or `{ "error": "..." }`. Authentication and validation errors before streaming starts return ordinary JSON with their HTTP error status. Requests without the streaming header receive the standard JSON response.
+
 ### Top-level fields
 
 | Field | Type | Description |
@@ -598,6 +602,18 @@ Passing `"autosave": true` marks the revision as a live draft: repeated autosave
 
 `{ "enabled": true }` creates a fresh share token (regenerating replaces the old one). `{ "enabled": false }` clears the token so previously distributed links return `404`. Responses include `shareEnabled`, `shareToken`, and `shareUpdatedAt`.
 
+### `GET /api/briefs/:id/share-preview`
+
+Requires the owner’s Bearer JWT. Returns `200 { share }` from the latest saved brief using the same projection as the public link. A public link does not need to be enabled. Returns `404` if the saved brief is unavailable to the owner.
+
+### `GET /api/briefs/:id/client-review`
+
+Requires a Bearer JWT belonging to the owner or a client with a direct access grant. Returns the latest saved brief, open questions with submission keys, the latest named version and its approval signature, replies, and approval records. Owners see the full review history. Clients see their own submissions. Opening a public link while signed in does not grant client review access.
+
+### `POST /api/briefs/:id/client-review`
+
+Requires a directly invited client’s Bearer JWT. Submit `{ "kind": "reply", "questionKey": "...", "text": "..." }` to answer a current question, or `{ "kind": "approval", "signature": "..." }` to approve the latest named version when it has no open questions, unclear requirements, or missing decisions. Use the key or signature from the review response. New submissions return `201 { entry }`. Repeating the same approval returns the existing entry with `200`. Stale or invalid submissions return `400`, missing access returns `404`, and a write conflict returns `409`.
+
 ### `GET /api/share/:token`
 
 Public, rate-limited, and read-only. The payload is sanitized: no owner ID, email, password hash, JWT, API keys, raw prompt, access list, or feedback. It contains the project title, verified items with client quotes, team decisions, open items, ranked questions, counts, version metadata, ledger, and the latest diff. Revoked or unknown tokens return `404`. When the request includes a valid Bearer token, the signed-in viewer is recorded in the owner's access list, but the response body stays identical.
@@ -610,9 +626,9 @@ Explicit alternative for recording a signed-in share viewer. Requires a Bearer J
 
 ## `POST /api/analyze/recheck`
 
-Re-runs verification over **only** the new client reply and merges the result into the existing analysis. Prior items, ledger entries, and overrides are preserved; new statements still require a verbatim quote and every EGRV gate before becoming `Confirmed`. New requirements are renumbered `REQ-R###` and deduplicated against existing items.
+Re-runs verification over **only** the new client reply and merges the result into the existing analysis. Prior items retain their evidence, and newly detected conflicts can reopen their status. Ledger entries and overrides stay with the workspace; new statements still require a verbatim quote and every EGRV gate before becoming `Confirmed`. New requirements are renumbered `REQ-R###` and deduplicated against existing items.
 
-Request body: `{ result, replyText, forceDegraded? }`. Returns `200 { result }` with a `followUps` entry recording the re-checked text. A missing base `result` or empty `replyText` returns `400`.
+Request body: `{ result, replyText, forceDegraded? }`. Returns `200 { result }` with a `followUps` entry recording the re-checked text. Evidence from the reply refers to it by source ID. The endpoint returns a candidate and does not save it to the project. A missing base `result` or empty `replyText` returns `400`.
 
 ---
 

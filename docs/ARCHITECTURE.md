@@ -78,7 +78,7 @@ BriefReady is a **single Node.js service**. Express exposes a small JSON API and
 | `client/src/utils/voiceSession.js` | Framework-free 5–10 s no-speech and post-speech silence timers with manual-stop guarding. | `createVoiceSession` |
 | `client/src/utils/briefHelpers.js` | Client-ready brief Markdown (shared report builder), title derivation, questions copy text. | `buildClientBriefMarkdown`, `buildQuestionsCopyText`, `deriveProjectTitle` |
 | `client/src/utils/reportContent.js` | Shared descriptive report model and prose for PDF, DOCX, Markdown, and the compiled brief. | `buildReportData`, `reportToMarkdown`, `safeReportFilename` |
-| `client/src/utils/exportBrief.js` | Browser-only black-and-white PDF and DOCX rendering over the shared report model. | `buildExportDocumentData`, `buildPdf`, `buildDocx`, `exportBriefAsPdf`, `exportBriefAsDocx`, `exportBriefAsMarkdown` |
+| `client/src/utils/exportBrief.js` | Browser-only PDF and DOCX rendering over the shared report model. | `buildExportDocumentData`, `buildPdf`, `buildDocx`, `exportBriefAsPdf`, `exportBriefAsDocx`, `exportBriefAsMarkdown` |
 
 ---
 
@@ -430,7 +430,7 @@ Deliverables are split into `confirmed` (checked) and `provisional` (unchecked, 
 
 ### 11.1 Routing and state
 
-`App.jsx` is the router shell: public routes for `/`, `/docs`, `/how-it-works`, `/signin`, `/register`, and `/share/:token` (with `/features` redirecting to `/docs`); protected routes for `/workspace`, `/briefs`, and `/project/:id/developer`. `AuthContext` holds the JWT session and redirects unauthenticated visitors to `/signin`; signing out clears the resume hint, workspace session, history autosave flag, and opt-in draft keys. The workspace logic lives in `client/src/pages/WorkspacePage.jsx` with local state:
+`App.jsx` is the router shell: public routes for `/`, `/sample`, `/docs`, `/how-it-works`, `/signin`, `/register`, and `/share/:token` (with `/features` redirecting to `/docs`); protected routes for `/workspace`, `/briefs`, `/review/:id`, and `/project/:id/developer`. `AuthContext` holds the JWT session and redirects unauthenticated visitors to `/signin`; signing out clears the resume hint, workspace session, history autosave flag, and opt-in draft keys. The workspace logic lives in `client/src/pages/WorkspacePage.jsx` with local state:
 
 | State | Purpose |
 | :--- | :--- |
@@ -457,18 +457,10 @@ Derived state: `recomputeBriefState` (in `shared/briefState.js`) produces the li
 
 ### 11.2 Workspace layout
 
-- **Desktop:** two panes. Left is the immutable original request; right is the review workspace.
-- **Mobile:** segmented control between request, gaps, and brief.
-- The right pane starts with a clickable four-state summary strip, the voice walkthrough bar, then seven view tabs:
-  1. Requirements & Gaps
-  2. Draft Brief & Checklist
-  3. Questions
-  4. Assumption Ledger
-  5. Developer View (read-only summary + feedback form)
-  6. Feedback (owner-only dashboard with open/resolved counts and shared access list)
-  7. Client View (exact public share layout preview)
-- Shared readers see the same brief read-only, can switch to the Developer View, and can submit text or voice feedback; owner-only actions (save, share, settings, version history, feedback status) are hidden and mutations are rejected server-side.
-- Every card can jump to its evidence with "Show in request"; the matching span is wrapped in `<mark>` and scrolled into view.
+- The primary views are **Review scope**, **Resolve decisions**, and **Finalize brief**. Secondary views sit under **Other views**, including decision history, developer view, feedback, and client preview.
+- Review scope defaults to open work. The source pane opens independently on desktop and mobile. Evidence jumps use offsets into the original message or the matching follow-up message.
+- Analysis uses the NDJSON response from `/api/analyze`. The workspace announces the extraction, verification, and gap-analysis stages as the pipeline enters them.
+- The header shows draft autosave status separately from version management and sharing.
 
 ### 11.2a Voice guidance
 
@@ -477,9 +469,10 @@ Derived state: `recomputeBriefState` (in `shared/briefState.js`) produces the li
 ### 11.2b Version history, sharing, and exports
 
 - **Versions.** `VersionHistoryDrawer` creates, renames, annotates, pins, restores, and guarded-deletes revisions, with counts and deterministic diffs for each.
-- **Sharing.** `ShareModal` creates/revokes the link, copies it, and renders an offline QR code (`qrcode.react`). The public `SharedStatusPage` at `/share/:token` renders `SharedBriefView`, which is also used for the in-workspace Client View preview.
-- **Follow-up.** `FollowUpRecheckModal` posts a pasted client reply to `/api/analyze/recheck`, which verifies only the new text.
-- **Exports.** `client/src/utils/reportContent.js` turns the live brief into descriptive prose. `exportBrief.js` renders that model as black-and-white PDF (`jspdf`) and DOCX (`docx`) documents, with a first-page header block (BriefReady, project, version, client, date, type, domains, delivery model, verification method) and seven narrative sections. Markdown uses the same builder through `briefHelpers.js`.
+- **Sharing.** `ShareModal` manages public links and access grants. It loads the owner-only preview from the same saved-brief projection used by the public route, which omits the full intake message.
+- **Private client review.** `server/clientReview.js` builds the view for the owner and directly invited clients. A reply records the question, saved version, and author. Approval records include a signature for the named revision’s content and the approving client’s identity and timestamp. Submissions are stored separately from the draft snapshot and excluded from public sharing.
+- **Follow-up.** Recheck builds a candidate from new reply text and preserves the original source message. The workspace compares the candidate to the draft, shows scope changes and newly detected conflicts, and applies it only after the owner acts. Saved follow-ups carry source IDs for evidence and link applied answers back to their submissions.
+- **Exports.** `reportContent.js` builds brief data for all formats. PDF and DOCX share a structured outline with numbered sections, evidence, and page numbers. Markdown uses the existing narrative renderer.
 
 ### 11.2c Workspace history
 
@@ -502,7 +495,7 @@ A ledger entry is prepended with `field`, `value`, `reason`, `resolvedId`, and a
 - Drafts are stored at `briefready_optin_draft_v1` **only** when the opt-in toggle is on.
 - Turning the toggle off removes the key immediately.
 - The "clear saved draft" action also clears the textarea.
-- A pre-analysis disclosure explains that text is sent to an external AI provider.
+- Before analysis, the workspace explains when text may go to an external AI provider and exposes the autosave choice. Custom provider keys stay in memory unless the user chooses to remember them in the browser.
 - The JWT session is stored at `briefready_auth_token_v1`; saved briefs are fetched only for the signed-in user.
 
 ### 11.5 Clipboard
@@ -512,14 +505,14 @@ The app uses `navigator.clipboard.writeText` when available. On permission denia
 ### 11.6 Accessibility
 
 - Icon + text + colour for every status.
-- `role="tablist"` / `role="tab"` / `aria-selected` on navigation.
+- Native modal dialogs support keyboard focus, Escape, and focus restoration. Project settings tabs support arrow keys, Home, and End.
 - `aria-live="polite"` announcements for analysis results and evidence jumps.
 - Keyboard-operable buttons and forms.
 - Responsive reflow down to a 360 px viewport.
 
 ### 11.7 Colour system
 
-`client/src/styles/neoBrutalism.css` owns the single light palette. Warm paper (`#f7f5ef`) and white surfaces carry most of the screen, deep navy (`#0b1b3a`) supplies ink, borders, and offset shadows, and lime (`#e8ff47`) is reserved for evidence highlights and annotations. Actions are semantic rather than decorative: yellow asks (`--action-ask`) for primary CTAs and questions, green saves (`--action-save`) for persisted writes, blue shares (`--action-share`) for links, active navigation, and access, coral opens feedback (`--action-feedback`), and red deletes (`--action-danger`). Confirmed, unclear, missing, and shared status chips keep their own tokens so meaning never depends on the action colour. `docs/palette-preview.html`, `docs/palette-preview-dark.html`, and `docs/palette-preview-merged.html` are reference boards, not runtime assets.
+Warm paper (`#f7f5ef`) and white provide the base surfaces, navy (`#0b1b3a`) supplies text and borders, blue (`#1d4ed8`) marks primary actions, and lime (`#e8ff47`) highlights evidence. Status badges distinguish confirmed, unclear, missing, and team decisions with labels and separate colour tokens. Team decisions use violet.
 
 ---
 

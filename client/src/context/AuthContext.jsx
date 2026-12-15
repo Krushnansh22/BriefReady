@@ -28,50 +28,79 @@ const AuthContext = createContext(null);
 export function AuthProvider({ children }) {
   const [authToken, setAuthToken] = useState(() => readStored(AUTH_TOKEN_KEY));
   const [currentUser, setCurrentUser] = useState(null);
+  const [sessionError, setSessionError] = useState(false);
+  const [sessionAttempt, setSessionAttempt] = useState(0);
+  const retrySession = useCallback(() => setSessionAttempt((attempt) => attempt + 1), []);
   const [authLoading, setAuthLoading] = useState(Boolean(authToken));
   const [customAiProvider, setCustomAiProvider] = useState(() => {
     const stored = readStored(AI_PROVIDER_KEY, 'gemini');
     return stored === 'groq' ? 'groq' : 'gemini';
   });
+  const [rememberAiKey, setRememberAiKey] = useState(() => Boolean(readStored(AI_KEY_KEY)));
   const [customAiKey, setCustomAiKey] = useState(() => readStored(AI_KEY_KEY));
   const [customAiModel, setCustomAiModel] = useState(
     () => readStored(AI_MODEL_KEY) || DEFAULT_AI_MODELS.gemini
   );
 
+  const logout = useCallback(() => {
+    try {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+      localStorage.removeItem(AI_PROVIDER_KEY);
+      localStorage.removeItem(AI_KEY_KEY);
+      localStorage.removeItem(AI_MODEL_KEY);
+      // Never let one account resume another account's cached workspace.
+      localStorage.removeItem('briefready_resume_v1');
+      localStorage.removeItem('briefready_workspace_session_v1');
+      localStorage.removeItem('briefready_history_autosave_v1');
+      localStorage.removeItem('briefready_optin_draft_v1');
+      sessionStorage.removeItem('briefready_workspace_session_v1');
+    } catch {
+      // ignore
+    }
+    setAuthToken('');
+    setCurrentUser(null);
+    setCustomAiProvider('gemini');
+    setRememberAiKey(false);
+    setCustomAiKey('');
+    setCustomAiModel(DEFAULT_AI_MODELS.gemini);
+  }, []);
+
   useEffect(() => {
+    setSessionError(false);
     if (!authToken) {
       setCurrentUser(null);
       setAuthLoading(false);
       return;
     }
-    let cancelled = false;
+
+    const controller = new AbortController();
     setAuthLoading(true);
-    fetch('/api/auth/me', {
-      headers: { Authorization: `Bearer ${authToken}` }
-    })
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Unauthorized'))))
-      .then((data) => {
-        if (!cancelled) {
-          setCurrentUser(data.user);
-          setAuthLoading(false);
+
+    async function verifySession() {
+      try {
+        const res = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${authToken}` },
+          signal: controller.signal
+        });
+        if (controller.signal.aborted) return;
+        if ([401, 403, 404].includes(res.status)) {
+          logout();
+          return;
         }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          try {
-            localStorage.removeItem(AUTH_TOKEN_KEY);
-          } catch {
-            // ignore
-          }
-          setAuthToken('');
-          setCurrentUser(null);
-          setAuthLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [authToken]);
+        if (!res.ok) throw new Error('Session check failed');
+        const { user } = await res.json();
+        if (!user) throw new Error('Session response did not include a user');
+        if (!controller.signal.aborted) setCurrentUser(user);
+      } catch {
+        if (!controller.signal.aborted) setSessionError(true);
+      } finally {
+        if (!controller.signal.aborted) setAuthLoading(false);
+      }
+    }
+
+    verifySession();
+    return () => controller.abort();
+  }, [authToken, sessionAttempt, logout]);
 
   const login = useCallback(async ({ email, password, role }) => {
     const res = await fetch('/api/auth/login', {
@@ -105,40 +134,20 @@ export function AuthProvider({ children }) {
     return data.user;
   }, []);
 
-  const logout = useCallback(() => {
-    try {
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-      localStorage.removeItem(AI_PROVIDER_KEY);
-      localStorage.removeItem(AI_KEY_KEY);
-      localStorage.removeItem(AI_MODEL_KEY);
-      // Never let one account resume another account's cached workspace.
-      localStorage.removeItem('briefready_resume_v1');
-      localStorage.removeItem('briefready_workspace_session_v1');
-      localStorage.removeItem('briefready_history_autosave_v1');
-      localStorage.removeItem('briefready_optin_draft_v1');
-      sessionStorage.removeItem('briefready_workspace_session_v1');
-    } catch {
-      // ignore
-    }
-    setAuthToken('');
-    setCurrentUser(null);
-    setCustomAiProvider('gemini');
-    setCustomAiKey('');
-    setCustomAiModel(DEFAULT_AI_MODELS.gemini);
-  }, []);
-
-  const saveCustomAiSettings = useCallback(({ provider, apiKey, model }) => {
+  const saveCustomAiSettings = useCallback(({ provider, apiKey, model, remember = false }) => {
     const cleanProvider = provider === 'groq' ? 'groq' : 'gemini';
     const cleanKey = (apiKey || '').trim();
     const cleanModel = (model || DEFAULT_AI_MODELS[cleanProvider]).trim();
     try {
       localStorage.setItem(AI_PROVIDER_KEY, cleanProvider);
-      localStorage.setItem(AI_KEY_KEY, cleanKey);
+      if (remember && cleanKey) localStorage.setItem(AI_KEY_KEY, cleanKey);
+      else localStorage.removeItem(AI_KEY_KEY);
       localStorage.setItem(AI_MODEL_KEY, cleanModel);
     } catch {
       // ignore
     }
     setCustomAiProvider(cleanProvider);
+    setRememberAiKey(Boolean(remember && cleanKey));
     setCustomAiKey(cleanKey);
     setCustomAiModel(cleanModel);
   }, []);
@@ -152,6 +161,7 @@ export function AuthProvider({ children }) {
       // ignore
     }
     setCustomAiProvider('gemini');
+    setRememberAiKey(false);
     setCustomAiKey('');
     setCustomAiModel(DEFAULT_AI_MODELS.gemini);
   }, []);
@@ -178,6 +188,9 @@ export function AuthProvider({ children }) {
         authToken,
         currentUser,
         authLoading,
+        sessionError,
+        retrySession,
+        rememberAiKey,
         customAiProvider,
         customAiKey,
         customAiModel,

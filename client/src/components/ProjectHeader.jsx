@@ -48,6 +48,8 @@ export default function ProjectHeader({
   savingBrief = false,
   saveLabel = 'Save version',
   questionCount = 0,
+  autosaveLabel,
+  finalizing = false,
   isOwner = true,
   accessRole = 'owner',
   onOpenQuestions,
@@ -98,7 +100,7 @@ export default function ProjectHeader({
         </div>
         <div className="br-project-meta">
           <span>
-            <Clock size={13} /> {formatUpdated(updatedAt)}
+            <Clock size={13} /> {isOwner && autosaveLabel ? autosaveLabel : formatUpdated(updatedAt)}
           </span>
           <span>
             <CheckCircle2 size={13} /> {counts.confirmed ?? 0} confirmed
@@ -113,23 +115,20 @@ export default function ProjectHeader({
       </div>
 
       <div className="br-project-head-actions">
-        {isOwner && questionCount > 0 && (
+        {isOwner && !finalizing && questionCount > 0 && (
           <button type="button" className="br-btn br-btn-sm br-btn-primary" onClick={onOpenQuestions}>
-            <MessageSquareMore size={14} /> Questions ({questionCount})
+            <MessageSquareMore size={14} /> Review questions ({questionCount})
           </button>
         )}
-        <button type="button" className="br-btn br-btn-sm br-btn-feedback" onClick={onOpenDeveloperView}>
-          <Code2 size={14} /> Developer View
-        </button>
         {isOwner && (
-          <button type="button" className="br-btn br-btn-sm br-btn-share" onClick={onShare}>
-            <Share2 size={14} /> Share
+          <button type="button" className={`br-btn br-btn-sm ${finalizing ? 'br-btn-primary' : ''}`} onClick={onShare}>
+            <Share2 size={14} /> Share brief
           </button>
         )}
         {isOwner && (
           <button
             type="button"
-            className="br-btn br-btn-sm br-btn-save"
+            className="br-btn br-btn-sm"
             onClick={onSave}
             disabled={savingBrief}
           >
@@ -157,6 +156,9 @@ export default function ProjectHeader({
                 onClick={() => setMenuOpen(false)}
               />
               <div className="br-action-menu" role="menu">
+                <button type="button" role="menuitem" onClick={() => run(onOpenDeveloperView)}>
+                  <Code2 size={14} /> Open developer view
+                </button>
                 {isOwner && (
                   <button type="button" role="menuitem" onClick={() => run(onFollowUp)}>
                     <RefreshCw size={14} /> Follow-up re-check
@@ -164,7 +166,7 @@ export default function ProjectHeader({
                 )}
                 {isOwner && (
                   <button type="button" role="menuitem" onClick={() => run(onOpenVersions)}>
-                    <History size={14} /> Version history
+                    <History size={14} /> Named versions and history
                   </button>
                 )}
                 <button type="button" role="menuitem" onClick={() => run(onOpenHistory)}>

@@ -4,6 +4,16 @@ All notable changes to BriefReady are recorded here. Each bullet states one ship
 
 ## 2026-12-14
 
+### Workspace, reports, and client review
+
+- Added a public sample brief with an interactive evidence quote.
+- Organized the workspace around Review scope, Resolve decisions, and Finalize brief. Added a collapsible source pane and clearer autosave status.
+- Redesigned PDF and Word reports with an executive summary, numbered sections, page numbers, evidence, deliverables, and decision history.
+- Streamed real analysis stages to the workspace and preserved sessions through temporary verification failures.
+- Added keyboard navigation and focus restoration to dialogs, plus opt-in persistence for custom AI keys.
+- Added a saved public share preview and excluded the full intake message from public responses.
+- Added private client answers, owner review of proposed scope changes, and version-specific approval records.
+
 ### Added
 
 - Added Groq as a second user-selectable AI provider alongside Gemini, with per-request routing by provider and model.

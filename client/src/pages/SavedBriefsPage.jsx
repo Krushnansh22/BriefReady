@@ -1,3 +1,4 @@
+import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -58,6 +59,7 @@ export default function SavedBriefsPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const justSaved = Boolean(location.state?.justSaved);
+  const [projectToDelete, setProjectToDelete] = useState(null);
   const [briefs, setBriefs] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -67,6 +69,7 @@ export default function SavedBriefsPage() {
   const [sort, setSort] = useState('recent');
   const [openingId, setOpeningId] = useState(null);
   const [settingsBrief, setSettingsBrief] = useState(null);
+  const [archivedProject, setArchivedProject] = useState(null);
   const [savingMeta, setSavingMeta] = useState(false);
   const [metaError, setMetaError] = useState(null);
 
@@ -95,9 +98,7 @@ export default function SavedBriefsPage() {
 
   async function handleDelete(brief) {
     if (!authToken) return;
-    if (!window.confirm(`Delete “${brief.projectTitle}” from your history? This cannot be undone.`)) {
-      return;
-    }
+    setProjectToDelete(null);
     try {
       const res = await fetch(`/api/briefs/${brief._id}`, {
         method: 'DELETE',
@@ -119,12 +120,12 @@ export default function SavedBriefsPage() {
     }
   }
 
-  async function handleSaveMeta(patch) {
-    if (!authToken || !settingsBrief) return;
+  async function handleSaveMeta(patch, target = settingsBrief) {
+    if (!authToken || !target || savingMeta) return;
     setSavingMeta(true);
     setMetaError(null);
     try {
-      const res = await fetch(`/api/briefs/${settingsBrief._id}/meta`, {
+      const res = await fetch(`/api/briefs/${target._id}/meta`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -137,7 +138,7 @@ export default function SavedBriefsPage() {
       const record = data.brief || {};
       setBriefs((prev) =>
         prev.map((brief) =>
-          brief._id === settingsBrief._id
+          brief._id === target._id
             ? summarize({
                 ...brief,
                 projectTitle: record.projectTitle || brief.projectTitle,
@@ -154,9 +155,12 @@ export default function SavedBriefsPage() {
             : brief
         )
       );
+      if (record.archived && !target.archived) setArchivedProject(target);
+      else if (archivedProject?._id === target._id) setArchivedProject(null);
       setSettingsBrief(null);
     } catch (err) {
-      setMetaError(err.message || 'Could not update this project.');
+      if (settingsBrief) setMetaError(err.message || 'Could not update this project.');
+      else setError(err.message || 'Could not restore this project.');
     } finally {
       setSavingMeta(false);
     }
@@ -164,6 +168,10 @@ export default function SavedBriefsPage() {
 
   async function handleLoadIntoWorkspace(brief) {
     if (!authToken || openingId) return;
+    if (!brief.isOwner && brief.canClientReview) {
+      navigate(`/review/${encodeURIComponent(brief._id)}`);
+      return;
+    }
     if (!brief.isOwner && currentUser?.role === 'developer') {
       navigate(`/project/${encodeURIComponent(brief._id)}/developer`);
       return;
@@ -374,6 +382,15 @@ export default function SavedBriefsPage() {
           </div>
         )}
 
+        {archivedProject && (
+          <div className="br-banner br-banner-green" role="status">
+            <span>Archived {archivedProject.projectTitle}.</span>
+            <button type="button" className="br-btn br-btn-sm" disabled={savingMeta}
+              onClick={() => handleSaveMeta({ archived: false, projectStatus: archivedProject.projectStatus },
+                { ...archivedProject, archived: true })}>Undo archive</button>
+          </div>
+        )}
+
         {justSaved && (
           <div className="br-banner br-banner-green" role="status" style={{ marginBottom: '1rem' }}>
             <CheckCircle2 size={16} />
@@ -505,7 +522,7 @@ export default function SavedBriefsPage() {
                               <button
                                 type="button"
                                 className="br-btn br-btn-sm br-btn-danger br-icon-btn"
-                                onClick={() => handleDelete(brief)}
+                                onClick={() => setProjectToDelete(brief)}
                                 aria-label={`Delete ${brief.projectTitle}`}
                               >
                                 <Trash2 size={14} />
@@ -522,6 +539,14 @@ export default function SavedBriefsPage() {
           </div>
         )}
       </section>
+
+      {projectToDelete && (
+        <ConfirmDialog title="Delete project?" confirmLabel="Delete project"
+          onCancel={() => setProjectToDelete(null)}
+          onConfirm={() => handleDelete(projectToDelete)}>
+          “{projectToDelete.projectTitle}” and its versions will be permanently deleted.
+        </ConfirmDialog>
+      )}
 
       <ProjectSettingsModal
         isOpen={Boolean(settingsBrief)}

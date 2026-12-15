@@ -1,3 +1,5 @@
+import SharedBriefView from './SharedBriefView.jsx';
+import ModalFrame from './ModalFrame.jsx';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   X,
@@ -36,6 +38,10 @@ export default function ShareModal({
   onShareChange,
   onAccessChange
 }) {
+  const [preview, setPreview] = useState(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewError, setPreviewError] = useState(null);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [copied, setCopied] = useState(false);
@@ -78,6 +84,32 @@ export default function ShareModal({
   useEffect(() => {
     if (isOpen && briefId) loadAccess();
   }, [isOpen, briefId, loadAccess]);
+
+  useEffect(() => {
+    if (!isOpen) setPreviewOpen(false);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !briefId || !previewOpen) return;
+    const controller = new AbortController();
+    setPreview(null);
+    setPreviewError(null);
+    async function loadPreview() {
+      try {
+        const res = await fetch(`/api/briefs/${encodeURIComponent(briefId)}/share-preview`, {
+          headers: { Authorization: `Bearer ${authToken}` },
+          signal: controller.signal
+        });
+        if (!res.ok) throw new Error('Could not load the saved preview.');
+        const { share } = await res.json();
+        if (!controller.signal.aborted) setPreview(share);
+      } catch {
+        if (!controller.signal.aborted) setPreviewError('Could not load the saved preview.');
+      }
+    }
+    loadPreview();
+    return () => controller.abort();
+  }, [isOpen, briefId, authToken, previewOpen, previewAttempt, shareUpdatedAt]);
 
   if (!isOpen) return null;
 
@@ -187,7 +219,7 @@ export default function ShareModal({
   }
 
   return (
-    <div className="br-modal-backdrop" role="dialog" aria-modal="true" aria-label="Share client status link">
+    <ModalFrame label="Share client status link" onClose={onClose}>
       <div className="br-modal br-share-modal">
         <div className="br-card-header">
           <div>
@@ -208,14 +240,31 @@ export default function ShareModal({
           ) : (
             <>
               <p className="br-muted-note" style={{ marginTop: 0 }}>
-                Anyone with this link sees a read-only status page with verified client quotes, team decisions, and open
-                questions. No account details or API keys are exposed.
+                Anyone with the link can see the latest saved brief, including selected client quotes,
+                team decisions, and open questions. Future saves update what they see.
               </p>
+
+              <button type="button" className="br-btn br-btn-sm" aria-expanded={previewOpen}
+                aria-controls="br-saved-share-preview"
+                onClick={() => setPreviewOpen((open) => !open)}>
+                {previewOpen ? 'Hide client preview' : 'Preview saved brief as client'}
+              </button>
+              {previewOpen && (
+                <section id="br-saved-share-preview" className="br-share-preview" aria-label="Saved public preview">
+                  {previewError ? (
+                    <div role="alert">
+                      <p>{previewError}</p>
+                      <button type="button" className="br-btn br-btn-sm"
+                        onClick={() => setPreviewAttempt((attempt) => attempt + 1)}>Retry preview</button>
+                    </div>
+                  ) : preview ? <SharedBriefView payload={preview} /> : <p role="status">Loading saved preview…</p>}
+                </section>
+              )}
 
               <div className="br-share-toggle">
                 <button
                   type="button"
-                  className={`br-btn ${localEnabled ? 'br-btn-danger' : 'br-btn-share'}`}
+                  className={`br-btn ${localEnabled ? 'br-btn-danger' : 'br-btn-primary'}`}
                   onClick={() => toggle(!localEnabled)}
                   disabled={busy}
                 >
@@ -257,6 +306,19 @@ export default function ShareModal({
                   </div>
                 </div>
               )}
+
+              <div className="br-review-invite">
+                <strong>Private client review</strong>
+                <p className="br-muted-note">
+                  Grant access below to a registered client account, then send them this link.
+                  Clients can answer questions and approve a named version after signing in.
+                </p>
+                <input className="br-input" readOnly aria-label="Private client review link"
+                  value={`${window.location.origin}/review/${encodeURIComponent(briefId)}`}
+                  onFocus={(event) => event.target.select()} />
+                <a className="br-btn br-btn-sm" href={`/review/${encodeURIComponent(briefId)}`}
+                  target="_blank" rel="noreferrer">Open client review</a>
+              </div>
 
               <div style={{ marginTop: '1rem' }}>
                 <div className="br-card-header-row">
@@ -346,6 +408,6 @@ export default function ShareModal({
           )}
         </div>
       </div>
-    </div>
+    </ModalFrame>
   );
 }

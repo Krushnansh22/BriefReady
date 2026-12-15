@@ -260,6 +260,14 @@ describe('Versioned brief persistence and public sharing', () => {
       });
     const id = created.body.brief._id;
 
+    const anonymousPreview = await request(app).get(`/api/briefs/${id}/share-preview`);
+    expect(anonymousPreview.status).toBe(401);
+    const preview = await request(app)
+      .get(`/api/briefs/${id}/share-preview`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(preview.status).toBe(200);
+    expect(preview.body.share.originalRequest).toBeUndefined();
+
     const shared = await request(app)
       .post(`/api/briefs/${id}/share`)
       .set('Authorization', `Bearer ${token}`)
@@ -273,6 +281,10 @@ describe('Versioned brief persistence and public sharing', () => {
     expect(publicView.body.share.projectTitle).toBe('Shared Bakery Brief');
     expect(publicView.body.share.currentVersion).toBe(1);
     expect(publicView.body.share.items.length).toBe(2);
+    expect(publicView.body.share).toEqual({
+      ...preview.body.share,
+      shareUpdatedAt: shared.body.shareUpdatedAt
+    });
     const serialized = JSON.stringify(publicView.body);
     expect(serialized).not.toContain('new-features@example.com');
     expect(serialized).not.toContain('userId');

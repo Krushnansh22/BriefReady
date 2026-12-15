@@ -178,18 +178,12 @@ Every candidate passes through sequential demote-only gates:
 | `DELETE` | `/api/briefs/:id` | JWT | Deletes a brief owned by `req.user.id` (`404` if not found/not owner). |
 
 ### 4.7 Frontend (`client/src/App.jsx` and `client/src/pages/`)
-- **Routing & Auth:** `App.jsx` hosts the router. Public pages are Home, Documentation, How It Works, Sign In, Register, and `/share/:token`; `/workspace`, `/briefs`, and `/project/:id/developer` are protected and redirect unauthenticated visitors to `/signin`. `AuthContext` stores the JWT at `briefready_auth_token_v1`; logout clears resume, workspace-session, autosave, and opt-in draft keys.
-- **Input View:** Single textarea, illustrative example loader, pre-analysis external-AI disclosure, opt-in `localStorage` draft toggle (`briefready_optin_draft_v1`), named-stage loading indicator (*"Reading the request… Checking quotes… Finding missing decisions…"*).
-- **Two-Pane Desktop (40/60) & Mobile Segmented View (`WorkspacePage.jsx`):** A stable `ProjectHeader` (name, type, status, tags, version tag, Questions/Developer View/Share/Save and an overflow menu) sits above the panes, so the layout never shifts with the number of fields. Shared readers see a “Shared · Client/Developer” badge and no owner-only actions.
-  - **Left Pane:** Immutable `originalRequest` with interactive evidence highlighting and scroll-to-span (`Show in request`).
-  - **Right Pane:** 7 tabs — `requirements` (with status filter: all / confirmed / unclear / missing / user_confirmed), `brief` (structured brief + deliverables checklist + raw Markdown toggle), `questions` (≤ 8 ranked questions with dominant factor & priority band), `ledger` (Assumption Ledger), `developer` (read-only developer summary + feedback form), `feedback` (owner-only dashboard with open/resolved counts and shared access list), and `client` (exact public share layout preview).
-- **Human Edits & Provenance:** Inline editing/acceptance modal requiring a mandatory reason, creating `user_confirmed` entries and timestamped Assumption Ledger records.
-- **Projects & History UI:** Sign-in / Register pages, API settings modal, Save action, and a project library: a workspace drawer plus a `/briefs` Projects page. Both put search above the resume card and filter by type and status; cards are compact and show type, status, version, and open counts. Full snapshots load only when a project is opened.
-- **Project Management:** `ProjectSettingsModal` edits name, type (Website, Mobile App, UI/UX Design, API/Backend, AI/ML, General), status (draft, in review, shared, archived), tags, project parameters (deadline, budget, definition of done), and workspace preferences (allow developer suggestions, allow voice feedback, default view). `shared/projectMeta.js` is the single source for labels, normalization, version tags, derived titles, and summaries; `shared/authRules.js` holds role, real-name, and email validation.
-- **Developer View & Feedback:** `/project/:id/developer` (and the workspace Developer View tab) renders a read-only developer-facing brief for owners and shared reviewers, with a feedback panel that accepts text or voice-transcribed suggestions, shows author name/role, and lets the owner acknowledge, resolve, or reopen entries. `ShareModal` manages the access list and revokes access.
-- **Voice, Sharing & Versions:** Voice walkthrough bar and dictation with a 7-second no-speech/post-speech silence window that delivers one transcript and says “I did not catch the update.” when silent, inline voice edits, question wizard voice navigation, INR budget ranges with custom amounts, revocable public share page with QR handoff, client-view preview, a version drawer with create/rename/pin/restore/guarded-delete and deterministic diffs.
-- **Reports:** PDF, DOCX, and Markdown exports share one descriptive report model (`client/src/utils/reportContent.js`). The document is black and white, uses Times New Roman, starts with a BriefReady header block (project, version, client, date, type, domains, delivery model, verification method), and expands every section into prose instead of tables. The heading follows `<title> - Project Report`.
-- **Copy/Export:** Copy buttons for Brief, Checklist, and Questions with a selectable textarea fallback if clipboard access is denied.
+
+- **Public pages:** Home, sample brief, Documentation, How It Works, account pages, and the read-only public share view.
+- **Workspace:** Review scope, Resolve decisions, and Finalize brief organize the workflow. The source pane highlights quotes in the original message or a saved reply. Analysis streams stage updates from the server.
+- **Private review:** Directly invited clients sign in at `/review/:id` to answer questions and approve the latest eligible named revision. Owners compare the proposed scope changes before applying a reply. Approval records identify the exact version, client, and time.
+- **Reports:** PDF and editable DOCX share a formal outline covering the executive summary, parameters, scope, deliverables, open decisions, and decision history. Markdown is also available.
+- **Accessibility and storage:** Native dialogs and keyboard settings tabs support review without a mouse. Temporary session failures offer a retry. Custom API keys are remembered across reloads only when the user opts in.
 
 ### 4.8 Security & Trust Boundaries
 - **Browser (Untrusted):** No API keys; escapes all text (no `dangerouslySetInnerHTML`); pre-analysis disclosure.
@@ -288,18 +282,8 @@ Every candidate passes through sequential demote-only gates:
 - `npm test` — Runs `vitest run`.
 
 ### Current Test Status
-Verified via `npm test`: **11 test files passed, 56 tests passed**:
-- `tests/egrv.test.js` (8 tests)
-- `tests/api.test.js` (8 tests)
-- `tests/camrd_icqp.test.js` (4 tests)
-- `tests/auth_briefs.test.js` (2 tests)
-- `tests/auth_ui.test.js` (1 test)
-- `tests/voice_version_share.test.js` (10 tests)
-- `tests/history.test.js` (3 tests)
-- `tests/budget.test.js` (2 tests)
-- `tests/projects_versions.test.js` (9 tests)
-- `tests/access_feedback_roles.test.js` (6 tests)
-- `tests/report_export.test.js` (3 tests)
+The latest verification passed all 62 tests across 13 files, including access grants, private replies, stale approval rejection, streamed analysis, session recovery, and report export generation.
+
 
 ---
 
@@ -322,7 +306,6 @@ Verified via `npm test`: **11 test files passed, 56 tests passed**:
 
 ### Post-Launch Roadmap (`README.md`)
 4. **Product & Platform Enhancements:**
-   - Streaming stage updates (e.g., SSE) instead of timed loading labels.
    - Shared (Redis) rate limiting for multi-instance deployments.
    - Optional multi-language cue lexicons in `shared/lexicons.js`.
    - Pluggable AI provider adapters beyond Gemini, Groq, and OpenAI.

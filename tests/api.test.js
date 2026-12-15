@@ -70,6 +70,20 @@ describe('BriefReady Express API Integration', () => {
     expect(res.body.markdown).toContain('To be confirmed');
   });
 
+  it('streams real analysis stages when requested', async () => {
+    const res = await request(app)
+      .post('/api/analyze')
+      .set('Authorization', `Bearer ${authToken}`)
+      .set('Accept', 'application/x-ndjson')
+      .send({ requestText: 'Build a bakery website with a contact page.', forceDegraded: true });
+
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toContain('application/x-ndjson');
+    const events = res.text.trim().split('\n').map((line) => JSON.parse(line));
+    expect(events.slice(0, -1).map(({ stage }) => stage)).toEqual(['extract', 'verify', 'gaps']);
+    expect(events.at(-1).result.flags.degradedMode).toBe(true);
+  });
+
   it('POST /api/analyze flags non-project input (recipe) cleanly', async () => {
     const res = await request(app)
       .post('/api/analyze')

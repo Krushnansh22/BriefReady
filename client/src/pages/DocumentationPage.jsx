@@ -40,8 +40,8 @@ const SECTIONS = [
       {
         heading: 'Save the project',
         body: [
-          'Use Save to store the brief and its version history in Projects.',
-          'Every save creates a new version so you can compare changes and see who changed what.'
+          'Drafts autosave to Projects by default. Use Save version to create a separate revision.',
+          'Open Named versions and history to label a version for client approval.'
         ]
       }
     ]
@@ -57,26 +57,23 @@ const SECTIONS = [
       {
         heading: 'Source request',
         body: [
-          'The original request stays visible and frozen on the right. Hovering a requirement highlights the exact sentence it came from.',
+          'Open the source pane to read the original message. Evidence from a follow-up opens the matching reply.',
           'Use Show in request from any requirement card to jump straight to its evidence.'
         ]
       },
       {
-        heading: 'Tabs',
+        heading: 'Review workflow',
         body: [
-          'Requirements — confirmed, unclear, missing, and your own decisions.',
-          'Brief — the full document, plus PDF and DOCX export.',
-          'Questions — prioritised client questions you can copy or send.',
-          'Ledger — every assumption you recorded, with its reason.',
-          'Access — who can view or comment on the project.',
-          'Client view — a preview of what a share link shows.',
-          'Developer view — the implementation hand-off for the build team.'
+          'Review scope starts with open items and links to their source wording.',
+          'Resolve decisions collects client questions, replies, and team decisions.',
+          'Finalize brief opens the draft, checklist, and PDF, Word, or Markdown downloads.',
+          'Use Other views for decision history, developer feedback, and client preview.'
         ]
       },
       {
         heading: 'Editing and resolving',
         body: [
-          'Hover a card to reveal its evidence and actions. Any requirement you edit or decision you record moves into the user-confirmed state and is never presented as client wording.',
+          'Evidence and actions are available on the cards. Your edits and decisions enter the user-confirmed state with a recorded reason.',
           'Use the status filters to focus on one category at a time.'
         ]
       }
@@ -148,20 +145,21 @@ const SECTIONS = [
     icon: Share2,
     title: 'Sharing and feedback',
     intro:
-      'Share a read-only view with clients, or invite developers to review and comment.',
+      'Use a public link for read-only status or invite a client to a private review.',
     blocks: [
       {
         heading: 'Share links',
         body: [
           'Create a share link from the Share dialog. Anyone with the link sees a read-only status view — no account required.',
-          'You can revoke a link at any time. Revoking immediately stops access.'
+          'Preview the saved brief before sharing. Revoking the public link disables that link.'
         ]
       },
       {
-        heading: 'Roles',
+        heading: 'Private client review',
         body: [
-          'Client access is read-only. Developer access can review the brief and submit feedback.',
-          'Only the project owner can edit, save versions, or change access.'
+          'Grant access to a registered client email in Share brief, then copy the private client review link.',
+          'Clients sign in to answer open questions. The owner checks each reply and reviews proposed scope changes before applying them.',
+          'Clients can approve a named version once its open decisions are resolved. The approval records who approved it and when.'
         ]
       },
       {
@@ -213,7 +211,7 @@ const SECTIONS = [
       {
         heading: 'Where keys are stored',
         body: [
-          'Your key is stored in your browser and sent only with your own analysis requests. It is not saved on the server.',
+          'The key stays in memory unless you choose to remember it in your browser. BriefReady sends it to the server for provider requests and does not save it there.',
           'Use Reset Default to remove your key and return to the server configuration.'
         ]
       }
