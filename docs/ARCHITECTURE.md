@@ -248,7 +248,7 @@ Gemini and Groq use their native structured-output paths (`responseJsonSchema` a
 | 2 | Adversarial entailment verdicts | Only located quote + claim | `Call2VerdictSchema` |
 | 3 | Gap question rephrasing | Domains, project shape, template questions | `Call3GapContextSchema` |
 
-All calls use `temperature: 0`, JSON-schema structured output, no tools, no browsing, and `AbortSignal.timeout(PROVIDER_TIMEOUT_MS)`.
+All calls use `temperature: 0`, JSON-schema structured output, no tools, no browsing, and `AbortSignal.timeout(PROVIDER_TIMEOUT_MS)` (default 25 s).
 
 ### 5.3 Repair, retry, and fallback
 
@@ -257,7 +257,7 @@ All calls use `temperature: 0`, JSON-schema structured output, no tools, no brow
 1. First attempt with the normal prompt.
 2. If Ajv validation failed, a second attempt appends the formatted validation errors and asks for a corrected JSON object.
 
-If the call throws and Gemini returns `429` or `503`, the code waits briefly and, when configured with a non-default model, retries once with `gemini-2.5-flash`.
+If the call throws and Gemini returns `429` or `503`, the code waits briefly and, when configured with a non-default model, retries once with `gemini-3.5-flash-lite`.
 
 If both attempts fail, `callWithFallback` moves to the next provider. If all providers fail, the pipeline degrades.
 

@@ -11,7 +11,7 @@ export const AI_PROVIDERS = [
 ];
 
 export const DEFAULT_AI_MODELS = {
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-3.5-flash-lite',
   groq: 'llama-3.3-70b-versatile'
 };
 

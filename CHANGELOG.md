@@ -71,6 +71,14 @@ All notable changes to BriefReady are recorded here. Each bullet states one ship
 - Fixed shared-access filters for MongoDB ObjectId account IDs.
 - Fixed shared readers being able to trigger workspace autosave or manual saves.
 - Fixed stale resume hints surviving project deletion or revoked access.
+- Fixed production analyses hanging for 90 seconds and degrading by moving the default Gemini model to `gemini-3.5-flash-lite`, failing fast on a single 25-second provider timeout instead of retrying, and returning the provider's actual error as `degradedReason`.
+- Fixed the degraded-mode banner hiding the failure cause; it now shows the reason and offers a retry.
+- Fixed the question wizard recording team decisions as "Confirmed by client", which misattributed the decision in the shared client view.
+- Fixed the shared client view showing internal item IDs (for example `cand_5`) instead of the linked requirement or gap text.
+- Fixed "Start a brief" and "New project" reopening the last workspace; both now open a blank request through `/workspace?new=1`.
+- Fixed the workspace sending a neutral budget number as rupees unless the input explicitly used INR.
+- Fixed the budget question assuming rupees for every client; it now asks for the currency.
+- Fixed the sign-in page claiming the workspace works without an account.
 
 ### Documentation
 
@@ -82,6 +90,7 @@ All notable changes to BriefReady are recorded here. Each bullet states one ship
 - Updated `docs/Context.md` with the expanded models, endpoint table, frontend tabs, and test counts.
 - Replaced the superseded implementation note with `IMPLEMENTATION_PLAN.md`.
 - Added this release's changelog entries.
+- Documented the current Gemini default model, the 25-second provider timeout, and the `degradedReason` response field.
 
 ## 2026-12-13
 

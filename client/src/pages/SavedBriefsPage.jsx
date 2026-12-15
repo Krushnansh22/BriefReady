@@ -287,7 +287,7 @@ export default function SavedBriefsPage() {
             <button type="button" className="br-btn br-btn-sm" onClick={fetchBriefs} disabled={loading}>
               <RefreshCw size={14} /> Refresh
             </button>
-            <Link to="/workspace" className="br-btn br-btn-primary br-btn-sm">
+            <Link to="/workspace?new=1" className="br-btn br-btn-primary br-btn-sm">
               New project <ArrowRight size={14} />
             </Link>
           </div>

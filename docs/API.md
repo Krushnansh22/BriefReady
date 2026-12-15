@@ -174,7 +174,7 @@ Validates a user-supplied Gemini or Groq key and model before the browser saves 
 {
   "provider": "gemini",
   "apiKey": "AIza...",
-  "model": "gemini-2.5-flash"
+  "model": "gemini-3.5-flash-lite"
 }
 ```
 
@@ -416,7 +416,8 @@ Set `Accept: application/x-ndjson` to receive one JSON object per line. The serv
 | `requestHash` | string | First 16 hex characters of the SHA-256 of the request. |
 | `originalRequest` | string | The immutable input, preserved for evidence highlighting. |
 | `mode` | `"ai_verified"` \| `"degraded_rules_only"` | Whether AI verification ran. |
-| `provider` | string | Active provider, `rules_only`, or a model-qualified name such as `gemini:gemini-2.5-flash`. |
+| `provider` | string | Active provider, `rules_only`, or a model-qualified name such as `gemini:gemini-3.5-flash-lite`. |
+| `degradedReason` | string \| null | Why the run fell back to rules-only mode, or `null` when AI verification succeeded. |
 | `isProjectRequest` | boolean | `false` for recipes, complaints, stories, and similar text. |
 | `nonProjectReason` | string \| null | Explanation when `isProjectRequest` is `false`. |
 | `context` | object | `domains` (1–3), `projectShape`, `deliveryModel`, `confidence` (0–1). |
@@ -685,12 +686,12 @@ All errors return JSON with an `error` string. The input text is never echoed ba
 | `MONGODB_URI` | — | Enables MongoDB storage; required in production. Empty uses the in-memory store outside production. |
 | `MONGODB_DB_NAME` | `briefready` | Database name when the URI has no path database. |
 | `PRIMARY_PROVIDER` | `gemini` | Provider order; the other configured provider becomes the fallback. |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | —, `gemini-2.5-flash` | Gemini credentials and model. |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | —, `gemini-3.5-flash-lite` | Gemini credentials and model. |
 | `GROQ_API_KEY`, `GROQ_MODEL` | —, `llama-3.3-70b-versatile` | Groq credentials and model. |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | —, `gpt-4o-mini` | OpenAI credentials and model; the key also enables `/api/voice/transcribe` (`whisper-1`). |
 | `MAX_REQUEST_CHARS` | `25000` | Input length limit. Also update `AnalysisInputSchema` if raised. |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Rate-limit window. |
 | `RATE_LIMIT_MAX_REQUESTS` | `30` | Requests per window. |
-| `PROVIDER_TIMEOUT_MS` | `45000` | Per-call provider timeout. |
+| `PROVIDER_TIMEOUT_MS` | `25000` | Per-call provider timeout. |
 
 See the [README](../README.md#environment-variables) for setup guidance.

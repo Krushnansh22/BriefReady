@@ -310,7 +310,7 @@ JWT_SECRET=replace-with-a-long-random-secret
 
 PRIMARY_PROVIDER=gemini
 GEMINI_API_KEY=your-gemini-key-here
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 # Optional second provider
 GROQ_API_KEY=
 GROQ_MODEL=llama-3.3-70b-versatile
@@ -372,7 +372,7 @@ Set the required production variables (`JWT_SECRET` and `MONGODB_URI`); other va
 | `JWT_SECRET` | random per process in development | Secret used to sign sessions; set a stable long random value to preserve sessions across restarts and always set it in production. |
 | `PRIMARY_PROVIDER` | `gemini` | `gemini` or `groq`. Determines provider order; the other configured provider becomes the fallback. |
 | `GEMINI_API_KEY` | — | Enables the Gemini adapter. |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model ID. Must support JSON-schema structured output. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model ID. Must support JSON-schema structured output. |
 | `GROQ_API_KEY` | — | Enables the Groq adapter. |
 | `GROQ_MODEL` | `llama-3.3-70b-versatile` | Groq model ID. Must support JSON object output. |
 | `OPENAI_API_KEY` | — | Enables the OpenAI adapter. |
@@ -380,7 +380,7 @@ Set the required production variables (`JWT_SECRET` and `MONGODB_URI`); other va
 | `MAX_REQUEST_CHARS` | `25000` | Maximum accepted request length. |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Rate-limit window in milliseconds. |
 | `RATE_LIMIT_MAX_REQUESTS` | `30` | Maximum analyses per IP per window. |
-| `PROVIDER_TIMEOUT_MS` | `45000` | Hard timeout for a single provider call. |
+| `PROVIDER_TIMEOUT_MS` | `25000` | Hard timeout for a single provider call. |
 | `MONGODB_URI` | — | MongoDB Atlas connection string (`mongodb+srv://...`). Empty uses memory in development; a configured but unreachable database prevents startup. Required in production. |
 | `MONGODB_DB_NAME` | `briefready` | Database name used only when `MONGODB_URI` does not already include one in its path. |
 
@@ -514,7 +514,7 @@ MONGODB_URI=mongodb+srv://...
 MONGODB_DB_NAME=briefready
 PRIMARY_PROVIDER=gemini
 GEMINI_API_KEY=your-gemini-key
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
 5. Deploy, then verify `https://<project>.vercel.app/api/health` **and** that `https://<project>.vercel.app/` renders the app.

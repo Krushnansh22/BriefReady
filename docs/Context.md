@@ -136,10 +136,10 @@ Every candidate passes through sequential demote-only gates:
 - `client/src/utils/briefHelpers.js` recomputes the client-ready Markdown brief and checklist live in the browser when the user makes edits or adds Assumption Ledger entries.
 
 ### 4.4 AI Provider Layer (`server/aiProvider.js`)
-- Supports **Gemini** (`GEMINI_API_KEY`, default model `gemini-2.5-flash`), **Groq** (`GROQ_API_KEY`, default `llama-3.3-70b-versatile`), and **OpenAI** (`OPENAI_API_KEY`, default `gpt-4o-mini`), ordered by `PRIMARY_PROVIDER` (default `gemini`) with a user-selected provider placed first.
+- Supports **Gemini** (`GEMINI_API_KEY`, default model `gemini-3.5-flash-lite`), **Groq** (`GROQ_API_KEY`, default `llama-3.3-70b-versatile`), and **OpenAI** (`OPENAI_API_KEY`, default `gpt-4o-mini`), ordered by `PRIMARY_PROVIDER` (default `gemini`) with a user-selected provider placed first.
 - All calls run at `temperature: 0`, JSON-Schema structured output, no tools, no browsing, and `PROVIDER_TIMEOUT_MS` (default 45,000 ms).
 - `toGeminiSchema` strips tight JSON Schema bounds (`minLength`, `maxLength`, `minimum`, `maximum`, `minItems`, `maxItems`, `additionalProperties`) for Gemini's FSM compiler while keeping strict Ajv validation on the server.
-- Includes 1 schema-repair retry with Ajv error paths, 429/503 retry/model fallback (`gemini-2.5-flash`), secondary provider failover, and automatic degraded rules-only fallback.
+- Includes 1 schema-repair retry with Ajv error paths, 429/503 retry/model fallback (`gemini-3.5-flash-lite`), secondary provider failover, and automatic degraded rules-only fallback.
 
 ### 4.5 Authentication & Optional MongoDB Persistence (`server/auth.js`, `server/db.js`, `server/models.js`)
 - **Zero-config fallback:** If `MONGODB_URI` is empty or `NODE_ENV === 'test'`, `server/db.js` falls back to an in-memory store (`memoryUsers`, `memoryBriefs`). A configured but unreachable database fails startup instead of silently losing data. `GET /api/health` reports `storageMode` (`mongodb` | `memory_fallback`) and `persistence` (`mongodb_opt_in` | `memory_opt_in`).
@@ -268,9 +268,9 @@ Every candidate passes through sequential demote-only gates:
 - `PORT=3001` (Express API port; Vite uses `3000`)
 - `NODE_ENV=development`
 - `PRIMARY_PROVIDER=gemini` (`gemini` | `openai`)
-- `GEMINI_API_KEY`, `GEMINI_MODEL` (code fallback `gemini-2.5-flash`; `.env.example` sets `gemini-4-hydrogen`)
+- `GEMINI_API_KEY`, `GEMINI_MODEL` (code fallback `gemini-3.5-flash-lite`; `.env.example` sets `gemini-3.5-flash-lite`)
 - `OPENAI_API_KEY`, `OPENAI_MODEL` (fallback `gpt-4o-mini`)
-- `MAX_REQUEST_CHARS=25000`, `RATE_LIMIT_WINDOW_MS=60000`, `RATE_LIMIT_MAX_REQUESTS=30`, `PROVIDER_TIMEOUT_MS=45000`
+- `MAX_REQUEST_CHARS=25000`, `RATE_LIMIT_WINDOW_MS=60000`, `RATE_LIMIT_MAX_REQUESTS=30`, `PROVIDER_TIMEOUT_MS=25000`
 - `MONGODB_URI`, `MONGODB_DB_NAME=briefready` (optional; falls back to in-memory store if empty/unreachable)
 - `JWT_SECRET` (used in `server/auth.js`; defaults to dev secret if unset—**must be set in production**)
 
