@@ -236,6 +236,7 @@ function briefWithAccess(brief, userId) {
     isOwner,
     accessRole: isOwner ? 'owner' : access?.role || 'viewer'
   };
+  delete view.clientReview;
   if (!isOwner) delete view.shareToken;
   return view;
 }
@@ -894,6 +895,7 @@ export async function listBriefRecordsByUser(userId, filters = {}) {
       return {
         ...summary,
         isOwner,
+        canClientReview: !isOwner && hasClientReviewAccess(brief, userId),
         accessRole: isOwner ? 'owner' : sharedEntryFor(brief, userId)?.role || 'viewer'
       };
     });
@@ -913,6 +915,7 @@ export async function listBriefRecordsByUser(userId, filters = {}) {
       return {
         ...summarizeBriefForHistory(brief),
         isOwner,
+        canClientReview: !isOwner && hasClientReviewAccess(brief, userId),
         accessRole: isOwner ? 'owner' : sharedEntryFor(brief, userId)?.role || 'viewer'
       };
     });
@@ -1000,7 +1003,12 @@ export async function grantBriefAccess(userId, briefId, targetUser) {
   if (mongoConnected) {
     try {
       const update = existing
-        ? { $set: { 'sharedWith.$[entry].name': entry.name, 'sharedWith.$[entry].role': entry.role } }
+        ? { $set: {
+            'sharedWith.$[entry].name': entry.name,
+            'sharedWith.$[entry].role': entry.role,
+            'sharedWith.$[entry].email': entry.email,
+            'sharedWith.$[entry].grantedVia': 'direct'
+          } }
         : { $push: { sharedWith: entry } };
       return await BriefRecordModel.findOneAndUpdate(
         { _id: briefId, userId },
@@ -1022,6 +1030,7 @@ export async function grantBriefAccess(userId, briefId, targetUser) {
     existing.name = entry.name;
     existing.role = entry.role;
     existing.email = entry.email;
+    existing.grantedVia = 'direct';
   } else {
     found.sharedWith.push(entry);
   }
@@ -1122,6 +1131,52 @@ export async function updateDeveloperFeedbackStatus(userId, briefId, feedbackId,
   entry.status = status;
   found.updatedAt = new Date().toISOString();
   return found;
+}
+
+function hasClientReviewAccess(brief, userId) {
+  const access = sharedEntryFor(brief, userId);
+  return access?.role === 'client' && access.grantedVia === 'direct';
+}
+
+export async function getClientReviewRecord(userId, briefId) {
+  if (mongoConnected) {
+    if (!mongoose.Types.ObjectId.isValid(briefId)) return null;
+    return BriefRecordModel.findOne({
+      _id: briefId,
+      $or: [
+        { userId },
+        { sharedWith: { $elemMatch: { userId, role: 'client', grantedVia: 'direct' } } }
+      ]
+    }).lean();
+  }
+  return memoryBriefs.find((brief) => brief._id === briefId &&
+    (String(brief.userId) === String(userId) || hasClientReviewAccess(brief, userId))) || null;
+}
+
+export async function saveClientReviewEntry(brief, entry) {
+  const maxEntries = 250;
+  if (mongoConnected) {
+    const filters = {
+      _id: brief._id,
+      updatedAt: brief.updatedAt,
+      userId: { $ne: entry.authorId },
+      sharedWith: { $elemMatch: { userId: entry.authorId, role: 'client', grantedVia: 'direct' } },
+      [`clientReview.${maxEntries - 1}`]: { $exists: false }
+    };
+    if (entry.kind === 'approval') {
+      filters.clientReview = { $not: { $elemMatch: { authorId: entry.authorId, signature: entry.signature } } };
+    }
+    return Boolean(await BriefRecordModel.findOneAndUpdate(filters, { $push: { clientReview: entry } },
+      { timestamps: false }).lean());
+  }
+  const record = memoryBriefs.find((item) => item._id === brief._id);
+  if (!record || record.updatedAt !== brief.updatedAt || !hasClientReviewAccess(record, entry.authorId)) return false;
+  const entries = (record.clientReview ||= []);
+  if (entries.length >= maxEntries || (entry.kind === 'approval' && entries.some(
+    (item) => item.signature === entry.signature && item.authorId === entry.authorId
+  ))) return false;
+  entries.push(entry);
+  return true;
 }
 
 export function resetMemoryDb() {

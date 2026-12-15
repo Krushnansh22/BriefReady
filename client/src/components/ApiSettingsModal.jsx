@@ -1,3 +1,4 @@
+import ModalFrame from './ModalFrame.jsx';
 import React, { useState, useEffect } from 'react';
 import {
   X,
@@ -28,10 +29,12 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
     customAiProvider,
     customAiKey,
     customAiModel,
+    rememberAiKey,
     saveCustomAiSettings,
     clearCustomAiSettings
   } = useAuth();
 
+  const [remember, setRemember] = useState(rememberAiKey);
   const [provider, setProvider] = useState(customAiProvider || 'gemini');
   const [apiKeyInput, setApiKeyInput] = useState(customAiKey || '');
   const [modelInput, setModelInput] = useState(customAiModel || DEFAULT_AI_MODELS.gemini);
@@ -51,12 +54,13 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
     setModels([]);
     setTestResult(null);
     setShowKey(false);
+    setRemember(rememberAiKey);
     if (customAiKey) {
       fetchModels({ silent: true, providerOverride: customAiProvider, keyOverride: customAiKey });
     }
     // Fetching is intentionally tied to opening the dialog with saved credentials.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, customAiProvider, customAiKey, customAiModel]);
+  }, [isOpen, customAiProvider, customAiKey, customAiModel, rememberAiKey]);
 
   if (!isOpen) return null;
 
@@ -157,7 +161,7 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
   function handleSave(e) {
     e.preventDefault();
     if (!isVerifiedForCurrentInput) return;
-    saveCustomAiSettings({ provider, apiKey: trimmedKey, model: modelInput });
+    saveCustomAiSettings({ provider, apiKey: trimmedKey, model: modelInput, remember });
     onClose();
   }
 
@@ -181,7 +185,7 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
   })();
 
   return (
-    <div className="br-modal-backdrop" role="dialog" aria-modal="true" aria-label="API Settings">
+    <ModalFrame label="API Settings" onClose={onClose}>
       <div className="br-modal br-wizard-modal">
         <div className="br-card-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -326,6 +330,11 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
               )}
             </div>
 
+            <label className="br-key-preference">
+              <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
+              Remember this API key in this browser
+            </label>
+
             <button
               type="submit"
               className="br-btn br-btn-primary br-btn-sm"
@@ -341,6 +350,6 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
           </div>
         </form>
       </div>
-    </div>
+    </ModalFrame>
   );
 }

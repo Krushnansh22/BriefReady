@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { checkRateLimit, guardAndFreezeInput } from './inputGuard.js';
 import { runAnalysisPipeline } from './pipeline.js';
+import { buildClientReview, prepareReviewEntry } from './clientReview.js';
 import { runFollowUpRecheck } from './recheckEngine.js';
 import {
   hasAnyProviderConfigured,
@@ -21,6 +22,8 @@ import {
   deleteBriefRecord,
   getBriefRecord,
   getOwnedBriefRecord,
+  getClientReviewRecord,
+  saveClientReviewEntry,
   updateBriefRecord,
   updateBriefMeta,
   addBriefVersion,
@@ -111,6 +114,20 @@ function providerConfigFromHeaders(req) {
       ? { groqModel: groqModel || sharedModel }
       : {})
   };
+}
+
+// Public status uses selected evidence quotes. The full intake stays private.
+function savedSharePreview(brief) {
+  const { originalRequest, ...share } = buildSharePayload({
+    result: brief.snapshot,
+    userOverrides: brief.userOverrides || {},
+    assumptionLedger: brief.assumptionLedger || [],
+    projectTitle: brief.projectTitle,
+    versions: brief.versions || [],
+    currentVersion: brief.currentVersion || 1,
+    shareUpdatedAt: brief.shareUpdatedAt || null
+  });
+  return share;
 }
 
 const MAX_BRIEF_SNAPSHOT_BYTES = 1_500_000;
@@ -498,6 +515,35 @@ export function createApp() {
     });
   }));
 
+  app.get('/api/briefs/:id/client-review', requireAuth, asyncHandler(async (req, res) => {
+    const brief = await getClientReviewRecord(req.user.id, req.params.id);
+    if (!brief?.snapshot) return res.status(404).json({ error: 'This project has not been shared with your account for client review.' });
+    const isOwner = String(brief.userId) === req.user.id;
+    return res.set('Cache-Control', 'no-store').json(buildClientReview(brief, req.user.id, isOwner));
+  }));
+
+  app.post('/api/briefs/:id/client-review', requireAuth, asyncHandler(async (req, res) => {
+    const limit = checkRateLimit(`client-review:${req.user.id}`);
+    if (!limit.allowed) return res.status(429).json({ error: 'Too many review submissions. Try again shortly.' });
+    const brief = await getClientReviewRecord(req.user.id, req.params.id);
+    if (!brief?.snapshot || String(brief.userId) === req.user.id) {
+      return res.status(404).json({ error: 'An invited client account is required to submit a review.' });
+    }
+    const { entry, error, existing } = prepareReviewEntry({ brief, user: req.user, input: req.body });
+    if (error) return res.status(400).json({ error });
+    if (existing) return res.json({ entry: existing });
+    if (!await saveClientReviewEntry(brief, entry)) {
+      return res.status(409).json({ error: 'This review could not be saved. Refresh before trying again.' });
+    }
+    return res.status(201).json({ entry });
+  }));
+
+  app.get('/api/briefs/:id/share-preview', requireAuth, asyncHandler(async (req, res) => {
+    const brief = await getOwnedBriefRecord(req.user.id, req.params.id);
+    if (!brief?.snapshot) return res.status(404).json({ error: 'Saved brief not found.' });
+    return res.set('Cache-Control', 'no-store').json({ share: savedSharePreview(brief) });
+  }));
+
   app.post('/api/briefs/:id/share', requireAuth, asyncHandler(async (req, res) => {
     if (!validateShareToggle(req.body)) {
       return res.status(400).json({ error: `Invalid share toggle: ${formatAjvErrors(validateShareToggle.errors)}` });
@@ -541,15 +587,7 @@ export function createApp() {
         // Access tracking must never block the public read-only view.
       }
     }
-    const share = buildSharePayload({
-      result: brief.snapshot,
-      userOverrides: brief.userOverrides || {},
-      assumptionLedger: brief.assumptionLedger || [],
-      projectTitle: brief.projectTitle,
-      versions: brief.versions || [],
-      currentVersion: brief.currentVersion || 1,
-      shareUpdatedAt: brief.shareUpdatedAt || null
-    });
+    const share = savedSharePreview(brief);
     return res.json({ share });
   }));
 
@@ -613,15 +651,33 @@ export function createApp() {
 
     const providerConfig = providerConfigFromHeaders(req);
 
-    try {
-      const result = await runAnalysisPipeline({ ...guarded, providerConfig });
-      return res.json(result);
-    } catch (err) {
-      // Never echo request text or stack trace to the client
-      return res.status(500).json({
-        error: 'Analysis could not be completed. Your input was preserved — please retry.'
+    const streaming = req.get('Accept') === 'application/x-ndjson';
+    const send = (message) => {
+      if (!res.destroyed) res.write(`${JSON.stringify(message)}\n`);
+    };
+    if (streaming) {
+      res.set({
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Cache-Control': 'no-store, no-transform',
+        'X-Accel-Buffering': 'no'
       });
+      res.flushHeaders();
     }
+
+    try {
+      const result = await runAnalysisPipeline({
+        ...guarded,
+        providerConfig,
+        onStage: streaming ? (stage) => send({ stage }) : undefined
+      });
+      if (!streaming) return res.json(result);
+      send({ result });
+    } catch {
+      const error = 'Analysis could not be completed. Your input was preserved. Please retry.';
+      if (!streaming) return res.status(500).json({ error });
+      send({ error });
+    }
+    if (!res.destroyed) res.end();
   }));
 
   app.post('/api/analyze/recheck', requireAuth, asyncHandler(async (req, res) => {

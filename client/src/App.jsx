@@ -5,12 +5,14 @@ import Navbar from './components/Navbar.jsx';
 import Footer from './components/Footer.jsx';
 
 // Routes are split into their own chunks so the initial load only ships the shell.
+const SampleBriefPage = lazy(() => import('./pages/SampleBriefPage.jsx'));
 const HomePage = lazy(() => import('./pages/HomePage.jsx'));
 const WorkspacePage = lazy(() => import('./pages/WorkspacePage.jsx'));
 const HowItWorksPage = lazy(() => import('./pages/HowItWorksPage.jsx'));
 const DocumentationPage = lazy(() => import('./pages/DocumentationPage.jsx'));
 const SavedBriefsPage = lazy(() => import('./pages/SavedBriefsPage.jsx'));
 const DeveloperViewPage = lazy(() => import('./pages/DeveloperViewPage.jsx'));
+const ClientReviewPage = lazy(() => import('./pages/ClientReviewPage.jsx'));
 const SharedStatusPage = lazy(() => import('./pages/SharedStatusPage.jsx'));
 const SignInPage = lazy(() => import('./pages/SignInPage.jsx'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage.jsx'));
@@ -34,7 +36,7 @@ function ScrollToTop() {
 }
 
 function ProtectedRoute({ children }) {
-  const { currentUser, authLoading } = useAuth();
+  const { currentUser, authLoading, sessionError, retrySession, logout } = useAuth();
   const location = useLocation();
 
   if (authLoading) {
@@ -44,6 +46,21 @@ function ProtectedRoute({ children }) {
           <p>Verifying your sign-in…</p>
         </div>
       </div>
+    );
+  }
+
+  if (sessionError && !currentUser) {
+    return (
+      <main className="br-page">
+        <div className="br-card br-card-body">
+          <h1>Couldn’t check your session</h1>
+          <p>Your sign-in is still saved. Retry when the server is back online.</p>
+          <div className="br-filter-options">
+            <button type="button" className="br-btn br-btn-primary" onClick={retrySession}>Retry</button>
+            <button type="button" className="br-btn" onClick={logout}>Sign out</button>
+          </div>
+        </div>
+      </main>
     );
   }
 
@@ -61,6 +78,7 @@ export default function App() {
             <Suspense fallback={<RouteFallback />}>
               <Routes>
                 <Route path="/" element={<HomePage />} />
+                <Route path="/sample" element={<SampleBriefPage />} />
                 <Route
                   path="/workspace"
                   element={
@@ -90,6 +108,7 @@ export default function App() {
                 />
                 <Route path="/signin" element={<SignInPage />} />
                 <Route path="/register" element={<RegisterPage />} />
+                <Route path="/review/:id" element={<ProtectedRoute><ClientReviewPage /></ProtectedRoute>} />
                 <Route path="/share/:token" element={<SharedStatusPage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>

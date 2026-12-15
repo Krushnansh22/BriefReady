@@ -22,13 +22,14 @@ import { REQUIREMENT_STATUS } from '../shared/reasonCodes.js';
  * Orchestrates the 15-step BriefReady pipeline.
  * Returns a complete, auditable AnalysisResult.
  */
-export async function runAnalysisPipeline({ analysisId, requestHash, originalRequest, forceDegraded = false, providerConfig = null }) {
+export async function runAnalysisPipeline({ analysisId, requestHash, originalRequest, forceDegraded = false, providerConfig = null, onStage }) {
   const startedAt = Date.now();
   const stageTimings = {};
   let degradedMode = forceDegraded || !hasAnyProviderConfigured(providerConfig);
   let activeProvider = 'rules_only';
 
   // Step 5-6: Context + Candidate Extraction (Call 1 or Rules Fallback)
+  onStage?.('extract');
   const tExtractStart = Date.now();
   let extraction = null;
 
@@ -48,6 +49,7 @@ export async function runAnalysisPipeline({ analysisId, requestHash, originalReq
   stageTimings.extractMs = Date.now() - tExtractStart;
 
   // Step 7a: Deterministic L0 Span Resolution & L1 Polarity/Condition
+  onStage?.('verify');
   const tVerifyStart = Date.now();
   const preVerified = extraction.candidates.map((cand) => {
     const l0 = resolveSpanL0(
@@ -131,6 +133,7 @@ export async function runAnalysisPipeline({ analysisId, requestHash, originalReq
   stageTimings.verifyMs = Date.now() - tVerifyStart;
 
   // Step 9: IMP-2 CAMRD (Context-Aware Missing Requirement Detection)
+  onStage?.('gaps');
   const tGapStart = Date.now();
   const camrdResult = detectMissingRequirements({
     originalRequest,

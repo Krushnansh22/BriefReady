@@ -197,7 +197,8 @@ export function buildBriefSnapshot(result, { projectTitle = '' } = {}) {
     brief: result.brief || {},
     deliverablesChecklist: result.deliverablesChecklist || { confirmed: [], provisional: [] },
     markdown: cleanString(result.markdown),
-    stageTimings: result.stageTimings || {}
+    stageTimings: result.stageTimings || {},
+    followUps: asArray(result.followUps)
   };
 }
 

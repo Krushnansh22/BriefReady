@@ -1,5 +1,8 @@
+import { diffBriefVersions } from '../../../shared/briefDiff.js';
+import { readAnalysisResponse } from '../utils/analysisResponse.js';
+import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
   HelpCircle,
@@ -9,7 +12,6 @@ import {
   Check,
   Sparkles,
   AlertTriangle,
-  Lock,
   Eye,
   Edit3,
   BookOpen,
@@ -21,7 +23,6 @@ import {
   ListChecks,
   MessageSquareMore,
   Save,
-  Share2,
   History,
   Download,
   RefreshCw,
@@ -66,11 +67,11 @@ const QUICK_DOMAINS = [
   { id: 'AI / ML feature', label: 'AI / ML' }
 ];
 
-const LOADING_STAGES = [
-  'Reading the request…',
-  'Checking quotes…',
-  'Finding missing decisions…'
-];
+const ANALYSIS_STAGES = {
+  extract: 'Reading your client message…',
+  verify: 'Checking requirements against the client’s wording…',
+  gaps: 'Finding missing decisions and preparing the brief…'
+};
 
 const EMPTY_PROJECT_META = {
   publicId: '',
@@ -119,20 +120,21 @@ export default function WorkspacePage() {
   const { authToken, currentUser, aiProviderHeaders, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const [projectToDelete, setProjectToDelete] = useState(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const briefParam = searchParams.get('brief');
   const [requestText, setRequestText] = useState('');
   const [saveDraftOptIn, setSaveDraftOptIn] = useState(false);
   const [loading, setLoading] = useState(false);
   const [restoringBrief, setRestoringBrief] = useState(false);
-  const [loadingStageIdx, setLoadingStageIdx] = useState(0);
   const [errorMsg, setErrorMsg] = useState(null);
+  const [analysisStage, setAnalysisStage] = useState(null);
   const [result, setResult] = useState(null);
 
   // Interactive workspace states
   const [activeTab, setActiveTab] = useState('requirements'); // requirements | brief | questions | ledger | client
-  const [statusFilter, setStatusFilter] = useState('all'); // all | confirmed | unclear | missing | user_confirmed
-  const [mobilePane, setMobilePane] = useState('gaps'); // request | gaps | brief
+  const [statusFilter, setStatusFilter] = useState('open');
+  const [showSource, setShowSource] = useState(false);
   const [highlightedSpan, setHighlightedSpan] = useState(null); // { start, end, id }
   const [showOtherConsiderations, setShowOtherConsiderations] = useState(false);
   const [showRawMarkdown, setShowRawMarkdown] = useState(false);
@@ -141,6 +143,7 @@ export default function WorkspacePage() {
   // Assumption Ledger & Human Edits
   const [assumptionLedger, setAssumptionLedger] = useState([]);
   const [userOverrides, setUserOverrides] = useState({}); // { targetDeadline, budget }
+  const [lastInlineEdit, setLastInlineEdit] = useState(null);
   const [editingTarget, setEditingTarget] = useState(null); // { type: 'item' | 'gap' | 'field', id, currentVal, label }
   const [editValue, setEditValue] = useState('');
   const [editReason, setEditReason] = useState('');
@@ -179,6 +182,8 @@ export default function WorkspacePage() {
   const [showVersionDrawer, setShowVersionDrawer] = useState(false);
   const [showFollowUp, setShowFollowUp] = useState(false);
   const [followUpBusy, setFollowUpBusy] = useState(false);
+  const [followUpPreview, setFollowUpPreview] = useState(null);
+  const [incomingReply, setIncomingReply] = useState(null);
   const [followUpError, setFollowUpError] = useState(null);
   const [savingBrief, setSavingBrief] = useState(false);
   const [exportBusy, setExportBusy] = useState(null);
@@ -224,12 +229,12 @@ export default function WorkspacePage() {
       result,
       userOverrides,
       assumptionLedger,
-      projectTitle: deriveProjectTitle(result, userOverrides),
+      projectTitle: projectTitle || deriveProjectTitle(result, userOverrides),
       versions,
       currentVersion,
       shareUpdatedAt: shareState.shareUpdatedAt
     });
-  }, [result, userOverrides, assumptionLedger, versions, currentVersion, shareState.shareUpdatedAt]);
+  }, [result, userOverrides, assumptionLedger, projectTitle, versions, currentVersion, shareState.shareUpdatedAt]);
 
   function fingerprintBrief(resultValue, overrides = {}, ledger = []) {
     if (!resultValue) return '';
@@ -277,6 +282,8 @@ export default function WorkspacePage() {
       shareUpdatedAt: record.shareUpdatedAt || null
     });
     setActiveTab('requirements');
+    setStatusFilter('open');
+    setShowSource(false);
     setHighlightedSpan(null);
     setEditingTarget(null);
     autoSaveFingerprintRef.current = fingerprintBrief(
@@ -504,9 +511,7 @@ export default function WorkspacePage() {
 
   async function handleDeleteHistory(brief) {
     if (!brief?._id || !authToken) return;
-    if (!window.confirm(`Delete “${brief.projectTitle}” from your history? This cannot be undone.`)) {
-      return;
-    }
+    setProjectToDelete(null);
     setHistoryError(null);
     try {
       const res = await fetch(`/api/briefs/${brief._id}`, {
@@ -756,24 +761,12 @@ export default function WorkspacePage() {
     }
   }, [saveDraftOptIn, requestText]);
 
-  // Named-stage loading progression
-  useEffect(() => {
-    if (!loading) return undefined;
-    setLoadingStageIdx(0);
-    const t1 = setTimeout(() => setLoadingStageIdx(1), 1600);
-    const t2 = setTimeout(() => setLoadingStageIdx(2), 3400);
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-    };
-  }, [loading]);
-
   // Scroll highlighted span into view
   useEffect(() => {
     if (highlightedSpan && highlightRef.current) {
       highlightRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [highlightedSpan]);
+  }, [highlightedSpan, showSource]);
 
   async function handleAnalyze(e) {
     if (e) e.preventDefault();
@@ -784,10 +777,12 @@ export default function WorkspacePage() {
       return;
     }
 
+    setAnalysisStage(null);
     setLoading(true);
     try {
       const headers = {
         'Content-Type': 'application/json',
+        Accept: 'application/x-ndjson',
         Authorization: `Bearer ${authToken}`,
         ...aiProviderHeaders()
       };
@@ -796,13 +791,13 @@ export default function WorkspacePage() {
         headers,
         body: JSON.stringify({ requestText })
       });
-      const data = await res.json();
+      const data = await readAnalysisResponse(res, setAnalysisStage);
       if (res.status === 401) {
         logout();
         navigate('/signin', { state: { from: location } });
         return;
       }
-      if (!res.ok) {
+      if (!res.ok || data.error) {
         setErrorMsg(data.error || 'Analysis failed. Your input has been preserved.');
       } else {
         setResult(data);
@@ -810,6 +805,8 @@ export default function WorkspacePage() {
         setUserOverrides({});
         setHighlightedSpan(null);
         setActiveTab('requirements');
+        setStatusFilter('open');
+        setShowSource(false);
         setActiveBriefId(null);
         setCurrentVersion(1);
         setVersions([]);
@@ -828,9 +825,6 @@ export default function WorkspacePage() {
         setWorkspaceSettings({});
         setAccessList([]);
         if (briefParam) setSearchParams({}, { replace: true });
-        if (Array.isArray(data.questions) && data.questions.length > 0) {
-          setShowQuestionWizard(true);
-        }
         setLiveAnnouncement(
           `Analysis complete. ${data.counts.confirmed} confirmed, ${data.counts.unclear} unclear, ${data.counts.missing} missing.`
         );
@@ -935,9 +929,10 @@ export default function WorkspacePage() {
     setHighlightedSpan({
       start: item.evidence.start,
       end: item.evidence.end,
-      id: item.id
+      id: item.id,
+      sourceId: item.evidence.sourceId
     });
-    setMobilePane('request');
+    setShowSource(true);
     setLiveAnnouncement(`Showing quotation for ${item.id}: ${item.evidence.quote}`);
   }
 
@@ -962,12 +957,14 @@ export default function WorkspacePage() {
       timestamp
     };
 
-    setAssumptionLedger((prev) => [entry, ...prev]);
+    const nextLedger = [entry, ...assumptionLedger];
+    let nextResult = result;
+    let nextOverrides = userOverrides;
 
     if (editingTarget.type === 'item') {
-      setResult((prev) => ({
-        ...prev,
-        items: prev.items.map((it) =>
+      nextResult = {
+        ...result,
+        items: result.items.map((it) =>
           it.id === editingTarget.id
             ? {
                 ...it,
@@ -978,7 +975,7 @@ export default function WorkspacePage() {
               }
             : it
         )
-      }));
+      };
     } else if (editingTarget.type === 'gap') {
       const newUserItem = {
         id: `USR-${editingTarget.id}`,
@@ -991,20 +988,41 @@ export default function WorkspacePage() {
         origin: 'user_decision',
         evidence: { quote: '', start: -1, end: -1 }
       };
-      setResult((prev) => ({
-        ...prev,
-        items: [...prev.items, newUserItem]
-      }));
+      nextResult = {
+        ...result,
+        items: [...result.items, newUserItem]
+      };
     } else if (editingTarget.type === 'field') {
-      setUserOverrides((prev) => ({
-        ...prev,
+      nextOverrides = {
+        ...userOverrides,
         [editingTarget.id]: editValue.trim()
-      }));
+      };
     }
+
+    setLastInlineEdit({
+      before: { result, userOverrides, assumptionLedger },
+      after: { result: nextResult, userOverrides: nextOverrides, assumptionLedger: nextLedger }
+    });
+    setResult(nextResult);
+    setUserOverrides(nextOverrides);
+    setAssumptionLedger(nextLedger);
 
     setEditingTarget(null);
     setEditValue('');
     setEditReason('');
+  }
+
+  const canUndoInlineEdit = lastInlineEdit?.after.result === result
+    && lastInlineEdit.after.userOverrides === userOverrides
+    && lastInlineEdit.after.assumptionLedger === assumptionLedger;
+
+  function undoInlineEdit() {
+    if (!canUndoInlineEdit) return;
+    setResult(lastInlineEdit.before.result);
+    setUserOverrides(lastInlineEdit.before.userOverrides);
+    setAssumptionLedger(lastInlineEdit.before.assumptionLedger);
+    setLastInlineEdit(null);
+    setLiveAnnouncement('Last edit undone.');
   }
 
   async function handleCopy(key, text) {
@@ -1022,6 +1040,7 @@ export default function WorkspacePage() {
   }
 
   function handleReset() {
+    setLastInlineEdit(null);
     setResult(null);
     setErrorMsg(null);
     setHighlightedSpan(null);
@@ -1226,6 +1245,8 @@ export default function WorkspacePage() {
       setShowVersionDrawer(false);
       setHighlightedSpan(null);
       setActiveTab('requirements');
+      setStatusFilter('open');
+      setShowSource(false);
       setLiveAnnouncement(
         `Restored version ${version.version}. Save to create a new revision from this state.`
       );
@@ -1281,7 +1302,8 @@ export default function WorkspacePage() {
   }
 
   async function handleFollowUpSubmit(replyText) {
-    if (!result || followUpBusy) return false;
+    if (!result || followUpBusy || !isOwner) return false;
+    const base = result;
     setFollowUpBusy(true);
     setFollowUpError(null);
     try {
@@ -1306,12 +1328,10 @@ export default function WorkspacePage() {
       }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'The follow-up re-check could not be completed.');
-      setResult(data.result);
-      setShowFollowUp(false);
-      setActiveTab('requirements');
-      setLiveAnnouncement(
-        `Follow-up re-check complete. ${data.result.counts.confirmed} confirmed, ${data.result.counts.unclear} unclear, ${data.result.counts.missing} missing.`
-      );
+      const candidate = data.result;
+      const after = candidate.followUps.at(-1);
+      if (incomingReply && after) after.clientReplyId = incomingReply.id;
+      setFollowUpPreview({ base, candidate, diff: diffBriefVersions(base, candidate) });
       return true;
     } catch (err) {
       setFollowUpError(err.message || 'The follow-up re-check could not be completed.');
@@ -1320,6 +1340,62 @@ export default function WorkspacePage() {
       setFollowUpBusy(false);
     }
   }
+
+  function closeFollowUp() {
+    if (followUpBusy) return;
+    setShowFollowUp(false);
+    setFollowUpError(null);
+    setFollowUpPreview(null);
+    setIncomingReply(null);
+    if (searchParams.has('reply')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('reply');
+      setSearchParams(next, { replace: true });
+    }
+  }
+
+  function applyFollowUp() {
+    if (!followUpPreview || !isOwner) return;
+    if (followUpPreview.base !== result) {
+      setFollowUpPreview(null);
+      setFollowUpError('The brief changed during review. Check the reply again.');
+      return;
+    }
+    setResult(followUpPreview.candidate);
+    setActiveTab('requirements');
+    setStatusFilter('open');
+    setHighlightedSpan(null);
+    setShowSource(false);
+    setLiveAnnouncement('Reviewed scope changes applied to the workspace.');
+    closeFollowUp();
+  }
+
+  const incomingReplyId = searchParams.get('reply');
+  useEffect(() => {
+    if (!incomingReplyId || !activeBriefId || activeBriefId !== briefParam || !isOwner || restoringBrief) return;
+    const controller = new AbortController();
+    async function loadClientAnswer() {
+      try {
+        const response = await fetch(`/api/briefs/${encodeURIComponent(activeBriefId)}/client-review`, {
+          headers: { Authorization: `Bearer ${authToken}` },
+          signal: controller.signal
+        });
+        if (!response.ok) throw new Error('Could not load the submitted answer.');
+        const { replies } = await response.json();
+        const entry = replies.find((item) => item.id === incomingReplyId);
+        if (!entry) throw new Error('Submitted answer is unavailable.');
+        if (controller.signal.aborted) return;
+        setIncomingReply(entry);
+        setFollowUpPreview(null);
+        setFollowUpError(null);
+        setShowFollowUp(true);
+      } catch (error) {
+        if (!controller.signal.aborted) setErrorMsg(error.message);
+      }
+    }
+    loadClientAnswer();
+    return () => controller.abort();
+  }, [incomingReplyId, activeBriefId, briefParam, authToken, isOwner, restoringBrief]);
 
   async function handleExport(kind) {
     if (!result || exportBusy) return;
@@ -1330,7 +1406,7 @@ export default function WorkspacePage() {
         versions,
         projectTitle: projectTitle || deriveProjectTitle(result, userOverrides),
         projectType: projectMeta.projectType,
-        clientName: currentUser?.name || currentUser?.email || '',
+        preparedBy: currentUser?.name || '',
         questions
       };
       if (kind === 'pdf') {
@@ -1366,7 +1442,8 @@ export default function WorkspacePage() {
 
   function renderHighlightedOriginal() {
     if (!result) return null;
-    const text = result.originalRequest;
+    const reply = result.followUps?.find((entry) => entry.id === highlightedSpan?.sourceId);
+    const text = reply?.text || result.originalRequest;
     if (!highlightedSpan || highlightedSpan.start < 0 || highlightedSpan.end > text.length) {
       return text;
     }
@@ -1390,7 +1467,7 @@ export default function WorkspacePage() {
         {liveAnnouncement}
       </div>
 
-      <main className="br-container">
+      <main className="br-container br-workspace-page">
         {result && !restoringBrief && (
           <ProjectHeader
             projectTitle={projectTitle || deriveProjectTitle(result, userOverrides)}
@@ -1404,10 +1481,12 @@ export default function WorkspacePage() {
             questionCount={questions.length}
             savingBrief={savingBrief}
             saveLabel={saveSuccessMsg || 'Save version'}
+            autosaveLabel={!autoHistory ? 'Autosave off' : ({ pending: 'Saving draft…', saved: 'Draft saved automatically', error: 'Draft autosave failed' }[historyStatus] || 'Autosave on')}
             isOwner={isOwner}
             accessRole={accessRole}
-            onOpenQuestions={() => setShowQuestionWizard(true)}
+            onOpenQuestions={() => setActiveTab('questions')}
             onShare={() => setShowShareModal(true)}
+            finalizing={activeTab === 'brief'}
             onOpenDeveloperView={() => {
               if (!activeBriefId) {
                 setErrorMsg('Save this project before opening the developer view in a new window.');
@@ -1649,6 +1728,15 @@ export default function WorkspacePage() {
                 />
               </div>
 
+              <p className="br-card-body br-muted-note br-intake-disclosure">
+                Analysis may send this message to the configured AI provider. Remove anything you don’t need to share.
+                {autoHistory ? ' Your result is automatically saved to your projects.' : ' Project autosave is off.'}
+                {' '}
+                <button type="button" className="br-btn br-btn-sm" onClick={toggleAutoHistory}>
+                  {autoHistory ? 'Turn off autosave' : 'Turn on autosave'}
+                </button>
+              </p>
+
               <div className="br-card-footer">
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', cursor: 'pointer' }}>
@@ -1680,22 +1768,8 @@ export default function WorkspacePage() {
 
         {/* Named-Stage Loading */}
         {loading && (
-          <section className="br-loading-card" aria-label="Analyzing request">
-            <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Auditing client request…</h2>
-            <p style={{ margin: '0.35rem 0 0', fontSize: '0.85rem', color: 'var(--ink-secondary)' }}>
-              Running deterministic span, polarity, and gap checks.
-            </p>
-            <ul className="br-step-list">
-              {LOADING_STAGES.map((label, idx) => (
-                <li
-                  key={label}
-                  className={`br-step-item ${idx === loadingStageIdx ? 'active' : ''}`}
-                >
-                  <span>{idx < loadingStageIdx ? '✓' : idx === loadingStageIdx ? '●' : '○'}</span>
-                  <span>{label}</span>
-                </li>
-              ))}
-            </ul>
+          <section className="br-loading-card" role="status" aria-busy="true">
+            <h2>{ANALYSIS_STAGES[analysisStage] || 'Starting analysis…'}</h2>
           </section>
         )}
 
@@ -1707,7 +1781,7 @@ export default function WorkspacePage() {
               <div className="br-banner br-banner-amber" role="status">
                 <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
                 <div>
-                  <strong>Rule-based mode:</strong> AI verification is offline, so fewer items are marked Confirmed.
+                  <strong>Rule-based mode:</strong> AI verification is unavailable. Review the extracted items before relying on them.
                 </div>
               </div>
             )}
@@ -1746,79 +1820,67 @@ export default function WorkspacePage() {
               </div>
             )}
 
-            <VoiceWalkthroughBar
-              live={live}
-              questions={questions}
-              authToken={authToken}
-              onFieldUpdate={handleVoiceFieldUpdate}
-              onAnswerTopQuestion={handleVoiceAnswerTopQuestion}
-              onAnnounce={setLiveAnnouncement}
-            />
+            <nav className="br-workflow" aria-label="Brief workflow">
+              {[
+                ['requirements', 'Review scope'],
+                ['questions', 'Resolve decisions'],
+                ['brief', 'Finalize brief']
+              ].map(([view, label]) => (
+                <button key={view} type="button" className="br-btn"
+                  aria-current={activeTab === view ? 'step' : undefined}
+                  onClick={() => setActiveTab(view)}>
+                  {label}{view === 'questions' && questions.length > 0 ? ` (${questions.length})` : ''}
+                </button>
+              ))}
+              <select className="br-input br-workspace-views" aria-label="Other workspace views"
+                value={['ledger', 'developer', 'feedback', 'client'].includes(activeTab) ? activeTab : ''}
+                onChange={(event) => { if (event.target.value) setActiveTab(event.target.value); }}>
+                <option value="" disabled>Other views</option>
+                <option value="ledger">Decision history</option>
+                <option value="developer">Developer view</option>
+                {isOwner && <option value="feedback">Developer feedback</option>}
+                <option value="client">Client preview</option>
+              </select>
+            </nav>
 
-            {/* Mobile Segmented Control */}
-            <div className="br-mobile-seg" role="tablist" aria-label="Mobile workspace view">
-              <button
-                type="button"
-                className={mobilePane === 'request' ? 'active' : ''}
-                onClick={() => setMobilePane('request')}
-              >
-                Request
+            <div className="br-review-tools">
+              <p role="status">
+                <strong>{unclearItems.length + unresolvedMissing.length} items to review</strong>
+                {questions.length > 0 && <> · {questions.length} open client {questions.length === 1 ? 'question' : 'questions'}</>}
+              </p>
+              {isOwner && canUndoInlineEdit && <button type="button" className="br-btn br-btn-sm"
+                onClick={undoInlineEdit}>Undo last edit</button>}
+              <button type="button" className="br-btn br-btn-sm" aria-expanded={showSource}
+                aria-controls="br-original-message" onClick={() => setShowSource((visible) => !visible)}>
+                {showSource ? 'Hide original message' : 'Show original message'}
               </button>
-              <button
-                type="button"
-                className={mobilePane === 'gaps' ? 'active' : ''}
-                onClick={() => {
-                  setMobilePane('gaps');
-                  setActiveTab('requirements');
-                }}
-              >
-                Gaps & Questions
-              </button>
-              <button
-                type="button"
-                className={mobilePane === 'brief' ? 'active' : ''}
-                onClick={() => {
-                  setMobilePane('brief');
-                  setActiveTab('brief');
-                }}
-              >
-                Brief
-              </button>
+              {isOwner && <details className="br-voice-tools">
+                <summary>Voice tools</summary>
+                <VoiceWalkthroughBar live={live} questions={questions} authToken={authToken}
+                  onFieldUpdate={handleVoiceFieldUpdate} onAnswerTopQuestion={handleVoiceAnswerTopQuestion}
+                  onAnnounce={setLiveAnnouncement} />
+              </details>}
             </div>
 
-            <div className="br-workspace">
-              {/* LEFT PANE: Immutable Original Request */}
-              <aside
-                className={`br-card br-pane-left ${
-                  mobilePane !== 'request' ? 'br-hide-mobile' : ''
-                }`}
-                aria-label="Original client request"
-              >
+            <div className={`br-workspace ${showSource ? 'has-source' : 'without-source'}`}>
+              <aside id="br-original-message" className="br-card br-pane-left" hidden={!showSource}
+                aria-label="Client source message">
                 <div className="br-card-header">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-                    <Lock size={15} />
-                    <strong>Original Request (Immutable)</strong>
-                  </div>
-                  <span className="br-badge br-badge-mono">
-                    {result.originalRequest.length} chars
-                  </span>
+                  <strong>{highlightedSpan?.sourceId ? 'Client follow-up' : 'Original client message'}</strong>
+                  {highlightedSpan?.sourceId && <button type="button" className="br-btn br-btn-sm"
+                    onClick={() => setHighlightedSpan(null)}>Original message</button>}
                 </div>
                 <div className="br-original-scroll">{renderHighlightedOriginal()}</div>
-                <div className="br-card-footer" style={{ fontSize: '0.76rem', color: 'var(--ink-secondary)' }}>
-                  <span>Domains: {result.context.domains.join(', ')}</span>
-                  <span className="br-badge-mono">ID: {result.analysisId}</span>
-                </div>
               </aside>
 
               {/* RIGHT PANE: Interpretation, Brief, Questions, Ledger */}
-              <section
-                className={`br-pane-right ${mobilePane === 'request' ? 'br-hide-mobile' : ''}`}
-                aria-label="BriefReady review workspace"
-              >
+              <section className="br-pane-right" aria-label="Brief review">
                 {/* 4-State Interactive Summary Strip (click to filter) */}
+                {activeTab === 'requirements' && <>
                 <div className="br-summary-strip">
                   <button
                     type="button"
+                    aria-pressed={statusFilter === 'confirmed'}
                     className={`br-stat-box ${statusFilter === 'confirmed' ? 'is-selected' : ''}`}
                     style={{ background: 'var(--status-confirmed-bg)' }}
                     onClick={() => {
@@ -1831,6 +1893,7 @@ export default function WorkspacePage() {
                   </button>
                   <button
                     type="button"
+                    aria-pressed={statusFilter === 'unclear'}
                     className={`br-stat-box ${statusFilter === 'unclear' ? 'is-selected' : ''}`}
                     style={{ background: 'var(--status-unclear-bg)' }}
                     onClick={() => {
@@ -1843,6 +1906,7 @@ export default function WorkspacePage() {
                   </button>
                   <button
                     type="button"
+                    aria-pressed={statusFilter === 'missing'}
                     className={`br-stat-box ${statusFilter === 'missing' ? 'is-selected' : ''}`}
                     style={{ background: 'var(--status-missing-bg)' }}
                     onClick={() => {
@@ -1855,6 +1919,7 @@ export default function WorkspacePage() {
                   </button>
                   <button
                     type="button"
+                    aria-pressed={statusFilter === 'user_confirmed'}
                     className={`br-stat-box ${statusFilter === 'user_confirmed' ? 'is-selected' : ''}`}
                     style={{ background: 'var(--status-user-bg)' }}
                     onClick={() => {
@@ -1866,75 +1931,18 @@ export default function WorkspacePage() {
                     <div className="br-stat-label">User-confirmed</div>
                   </button>
                 </div>
-
-                {/* Right Pane Navigation Tabs */}
-                <div className="br-tabs" role="tablist">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'requirements'}
-                    className="br-tab"
-                    onClick={() => setActiveTab('requirements')}
-                  >
-                    <ListChecks size={15} /> Requirements & Gaps
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'brief'}
-                    className="br-tab"
-                    onClick={() => setActiveTab('brief')}
-                  >
-                    <FileText size={15} /> Draft Brief & Checklist
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'questions'}
-                    className="br-tab"
-                    onClick={() => setActiveTab('questions')}
-                  >
-                    <MessageSquareMore size={15} /> Questions ({questions.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'ledger'}
-                    className="br-tab"
-                    onClick={() => setActiveTab('ledger')}
-                  >
-                    <BookOpen size={15} /> Assumption Ledger ({assumptionLedger.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'developer'}
-                    className="br-tab"
-                    onClick={() => setActiveTab('developer')}
-                  >
-                    <Code2 size={15} /> Developer View
-                  </button>
-                  {isOwner && (
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={activeTab === 'feedback'}
-                      className="br-tab"
-                      onClick={() => setActiveTab('feedback')}
-                    >
-                      <MessageSquareMore size={15} /> Feedback
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'client'}
-                    className="br-tab"
-                    onClick={() => setActiveTab('client')}
-                  >
-                    <Eye size={15} /> Client View
-                  </button>
+                <div className="br-filter-options" aria-label="Scope filters">
+                  <button type="button" className="br-btn br-btn-sm" aria-pressed={statusFilter === 'open'}
+                    onClick={() => setStatusFilter('open')}>Needs review</button>
+                  <button type="button" className="br-btn br-btn-sm" aria-pressed={statusFilter === 'all'}
+                    onClick={() => setStatusFilter('all')}>All items</button>
                 </div>
+                {statusFilter === 'open' && !unclearItems.length && !unresolvedMissing.length && (
+                  <p className="br-muted-note">No scope items need review. View all items or finalize your brief.</p>
+                )}
+                </>}
+
+
 
                 {!isOwner && (
                   <div className="br-banner br-banner-blue" role="status" style={{ marginBottom: '0.75rem' }}>
@@ -1960,7 +1968,7 @@ export default function WorkspacePage() {
                       </h2>
                       {confirmedItems.length === 0 ? (
                         <div className="br-req-card" style={{ color: 'var(--ink-secondary)', fontSize: '0.86rem' }}>
-                          No requirements passed all verification gates verbatim. Hover Unclear items below to inspect.
+                          No requirements have verified client evidence yet.
                         </div>
                       ) : (
                         <div className="br-item-list">
@@ -1970,7 +1978,7 @@ export default function WorkspacePage() {
                               className="br-req-card"
                               onMouseEnter={() => {
                                 if (item.evidence?.start >= 0) {
-                                  setHighlightedSpan({ start: item.evidence.start, end: item.evidence.end, id: item.id });
+                                  setHighlightedSpan({ start: item.evidence.start, end: item.evidence.end, id: item.id, sourceId: item.evidence.sourceId });
                                 }
                               }}
                             >
@@ -1986,7 +1994,7 @@ export default function WorkspacePage() {
                               <div className="br-hover-details">
                                 {item.evidence?.quote && (
                                   <div className="br-quote-box">
-                                    Client wrote: "{item.evidence.quote}"
+                                    {item.evidence.sourceId ? 'Client replied' : 'Client wrote'}: "{item.evidence.quote}"
                                   </div>
                                 )}
                                 <div className="br-req-actions">
@@ -2007,7 +2015,7 @@ export default function WorkspacePage() {
                     )}
 
                     {/* 2. UNCLEAR */}
-                    {(statusFilter === 'all' || statusFilter === 'unclear') && (
+                    {(statusFilter === 'all' || statusFilter === 'open' || statusFilter === 'unclear') && (
                     <div className="br-section-group">
                       <h2 className="br-section-heading">
                         <span>2. Unclear (Hover to inspect & resolve)</span>
@@ -2027,7 +2035,7 @@ export default function WorkspacePage() {
                               className={`br-req-card ${editingTarget?.id === item.id ? 'is-pinned' : ''}`}
                               onMouseEnter={() => {
                                 if (item.evidence?.start >= 0 && !item.hideQuote) {
-                                  setHighlightedSpan({ start: item.evidence.start, end: item.evidence.end, id: item.id });
+                                  setHighlightedSpan({ start: item.evidence.start, end: item.evidence.end, id: item.id, sourceId: item.evidence.sourceId });
                                 }
                               }}
                             >
@@ -2044,7 +2052,7 @@ export default function WorkspacePage() {
                               <div className="br-hover-details">
                                 {item.evidence?.quote && !item.hideQuote && (
                                   <div className="br-quote-box">
-                                    Client wrote: "{item.evidence.quote}"
+                                    {item.evidence.sourceId ? 'Client replied' : 'Client wrote'}: "{item.evidence.quote}"
                                   </div>
                                 )}
                                 <div className="br-reason-line">
@@ -2126,7 +2134,7 @@ export default function WorkspacePage() {
                     )}
 
                     {/* 3. MISSING */}
-                    {(statusFilter === 'all' || statusFilter === 'missing') && (
+                    {(statusFilter === 'all' || statusFilter === 'open' || statusFilter === 'missing') && (
                     <div className="br-section-group">
                       <h2 className="br-section-heading">
                         <span>3. Missing Essential Decisions (Hover to decide)</span>
@@ -2595,9 +2603,9 @@ export default function WorkspacePage() {
                   <div className="br-card">
                     <div className="br-card-header">
                       <div>
-                        <strong>Prioritised Client Questions (Max 8)</strong>
+                        <strong>Questions for the client</strong>
                         <div style={{ fontSize: '0.8rem', color: 'var(--ink-secondary)' }}>
-                          Ranked by 7-factor impact, deduplicated, and suppressed against confirmed facts.
+                          Ask these in order to resolve the decisions with the most impact.
                         </div>
                       </div>
                       <button
@@ -2609,6 +2617,15 @@ export default function WorkspacePage() {
                         {copiedKey === 'questions' ? 'Copied!' : 'Copy Questions'}
                       </button>
                     </div>
+                    {isOwner && (
+                      <div className="br-card-body br-filter-options">
+                        {questions.length > 0 && <button type="button" className="br-btn br-btn-sm"
+                          onClick={() => setShowQuestionWizard(true)}>Record decisions</button>}
+                        <button type="button" className="br-btn br-btn-sm"
+                          onClick={() => setShowFollowUp(true)}>Check a client reply</button>
+                        {activeBriefId && <Link className="br-btn br-btn-sm" to={`/review/${encodeURIComponent(activeBriefId)}`}>Client review and approvals</Link>}
+                      </div>
+                    )}
                     <div className="br-card-body">
                       {questions.length === 0 ? (
                         <p style={{ margin: 0, color: 'var(--ink-secondary)' }}>
@@ -2645,7 +2662,7 @@ export default function WorkspacePage() {
                   <div className="br-card">
                     <div className="br-card-header">
                       <div>
-                        <strong>Assumption Ledger</strong>
+                        <strong>Decision history</strong>
                         <div style={{ fontSize: '0.8rem', color: 'var(--ink-secondary)' }}>
                           Every human decision recorded with reason and timestamp — never mixed into client facts.
                         </div>
@@ -2824,7 +2841,7 @@ export default function WorkspacePage() {
                     <div className="br-banner br-banner-blue" role="status" style={{ marginBottom: '0.75rem' }}>
                       <Eye size={16} />
                       <span>
-                        This is the exact read-only view clients see at a share link. Use Share to create or revoke the
+                        This previews your current workspace. Open Share brief to preview the saved version or manage the
                         public link{activeBriefId ? '' : ' (save the brief first)'}.
                       </span>
                     </div>
@@ -2838,29 +2855,6 @@ export default function WorkspacePage() {
               </section>
             </div>
 
-            {/* Mobile Sticky Copy Bar */}
-            <div className="br-mobile-sticky-bar">
-              <button
-                type="button"
-                className="br-btn br-btn-sm br-btn-primary"
-                onClick={() => handleCopy('brief', compiledMarkdown)}
-              >
-                <Copy size={13} /> {copiedKey === 'brief' ? 'Copied Brief' : 'Copy Brief'}
-              </button>
-              <button
-                type="button"
-                className="br-btn br-btn-sm"
-                onClick={() => handleCopy('questions', questionsCopyText)}
-              >
-                <Copy size={13} /> {copiedKey === 'questions' ? 'Copied Qs' : 'Copy Questions'}
-              </button>
-              <button type="button" className="br-btn br-btn-sm" onClick={() => handleExport('pdf')} disabled={Boolean(exportBusy)}>
-                <FileDown size={13} /> PDF
-              </button>
-              <button type="button" className="br-btn br-btn-sm br-btn-share" onClick={() => setShowShareModal(true)}>
-                <Share2 size={13} /> Share
-              </button>
-            </div>
           </>
         )}
 
@@ -2943,15 +2937,26 @@ export default function WorkspacePage() {
 
         <FollowUpRecheckModal
           isOpen={showFollowUp}
-          onClose={() => {
-            setShowFollowUp(false);
-            setFollowUpError(null);
+          onClose={closeFollowUp}
+          incomingReply={incomingReply && {
+            ...incomingReply,
+            applied: incomingReply.applied || result?.followUps?.some((item) => item.clientReplyId === incomingReply.id)
           }}
+          preview={followUpPreview}
+          onApply={applyFollowUp}
+          onEdit={() => setFollowUpPreview(null)}
           onSubmit={handleFollowUpSubmit}
           busy={followUpBusy}
           error={followUpError}
-          openQuestionCount={questions.length}
         />
+
+        {projectToDelete && (
+          <ConfirmDialog title="Delete project?" confirmLabel="Delete project"
+            onCancel={() => setProjectToDelete(null)}
+            onConfirm={() => handleDeleteHistory(projectToDelete)}>
+            “{projectToDelete.projectTitle}” and its versions will be permanently deleted.
+          </ConfirmDialog>
+        )}
 
         <HistoryDrawer
           isOpen={showHistory}
@@ -2962,7 +2967,7 @@ export default function WorkspacePage() {
           activeBriefId={activeBriefId}
           openingId={historyOpeningId}
           onOpen={handleOpenHistoryBrief}
-          onDelete={handleDeleteHistory}
+          onDelete={setProjectToDelete}
           onRefresh={refreshHistory}
           onNew={() => {
             setShowHistory(false);
