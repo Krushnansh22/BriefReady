@@ -69,7 +69,8 @@ const QUICK_DOMAINS = [
 const LOADING_STAGES = [
   'Reading the request…',
   'Checking quotes…',
-  'Finding missing decisions…'
+  'Finding missing decisions…',
+  'Finalising the brief…'
 ];
 
 const EMPTY_PROJECT_META = {
@@ -121,6 +122,7 @@ export default function WorkspacePage() {
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const briefParam = searchParams.get('brief');
+  const isNewRequest = searchParams.get('new') === '1';
   const [requestText, setRequestText] = useState('');
   const [saveDraftOptIn, setSaveDraftOptIn] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -670,6 +672,23 @@ export default function WorkspacePage() {
   // Refresh resilience: restore in-progress work from this browser tab only.
   useEffect(() => {
     if (location.state?.loadedBrief) return;
+    // ?new=1 always starts a blank request, even if this tab has an older draft.
+    if (isNewRequest) {
+      try {
+        sessionStorage.removeItem(SESSION_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
+      setResult(null);
+      setRequestText('');
+      setAssumptionLedger([]);
+      setUserOverrides({});
+      setActiveBriefId(null);
+      setCurrentVersion(1);
+      setVersions([]);
+      setSearchParams({}, { replace: true });
+      return;
+    }
     // A project URL is authoritative; let the deep-link effect fetch it.
     if (briefParam) return;
     try {
@@ -762,9 +781,11 @@ export default function WorkspacePage() {
     setLoadingStageIdx(0);
     const t1 = setTimeout(() => setLoadingStageIdx(1), 1600);
     const t2 = setTimeout(() => setLoadingStageIdx(2), 3400);
+    const t3 = setTimeout(() => setLoadingStageIdx(3), 12000);
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
+      clearTimeout(t3);
     };
   }, [loading]);
 
@@ -827,7 +848,7 @@ export default function WorkspacePage() {
         setAccessRole('owner');
         setWorkspaceSettings({});
         setAccessList([]);
-        if (briefParam) setSearchParams({}, { replace: true });
+        if (briefParam || isNewRequest) setSearchParams({}, { replace: true });
         if (Array.isArray(data.questions) && data.questions.length > 0) {
           setShowQuestionWizard(true);
         }
@@ -898,7 +919,6 @@ export default function WorkspacePage() {
             it.id === linkedReqId
               ? {
                   ...it,
-                  description: answerValue,
                   status: 'user_confirmed',
                   reasonCode: 'USER_CONFIRMED',
                   reasonText: `${reason}: ${answerValue}`
@@ -907,10 +927,14 @@ export default function WorkspacePage() {
           )
         };
       }
+      const linkedItem = prev.items.find((it) => it.id === resolvedId);
+      const linkedGap = (prev.missingEssentials || []).find((gap) => gap.id === resolvedId);
+      const baseDescription =
+        linkedGap?.label || linkedItem?.description || question.question || 'Decision';
       const newUserItem = {
         id: `USR-${question.fieldId || question.id}`,
         category: 'deliverable',
-        description: `${question.fieldId ? question.fieldId.replace(/_/g, ' ') : 'Decision'}: ${answerValue}`,
+        description: `${baseDescription} — ${answerValue}`,
         priority: 'must',
         status: 'user_confirmed',
         reasonCode: 'USER_CONFIRMED',
@@ -1023,6 +1047,7 @@ export default function WorkspacePage() {
 
   function handleReset() {
     setResult(null);
+    setRequestText('');
     setErrorMsg(null);
     setHighlightedSpan(null);
     setAssumptionLedger([]);
@@ -1040,7 +1065,7 @@ export default function WorkspacePage() {
     setSaveSuccessMsg(null);
     autoSaveFingerprintRef.current = '';
     setHistoryStatus(autoHistory ? 'idle' : 'off');
-    if (briefParam) setSearchParams({}, { replace: true });
+    setSearchParams({ new: '1' }, { replace: true });
     try {
       sessionStorage.removeItem(SESSION_KEY);
     } catch {
@@ -1258,7 +1283,7 @@ export default function WorkspacePage() {
   function handleVoiceFieldUpdate({ field, label, value, reason }) {
     if (!field || !value) return;
     let normalized = value;
-    if (field === 'budget' && /^\s*(?:₹|rs\.?|inr)?\s*[\d,]+(?:\.\d+)?\s*(?:rupees?|rs\.?|inr)?\s*$/i.test(value)) {
+    if (field === 'budget' && /(₹|\brs\.?\b|\binr\b|rupees?)/i.test(value)) {
       normalized = formatINR(value) || value;
     }
     const entry = {
@@ -1684,6 +1709,7 @@ export default function WorkspacePage() {
             <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Auditing client request…</h2>
             <p style={{ margin: '0.35rem 0 0', fontSize: '0.85rem', color: 'var(--ink-secondary)' }}>
               Running deterministic span, polarity, and gap checks.
+              {loadingStageIdx === 3 && ' A slow AI provider can take up to 25 seconds; the request will fall back to rule-based mode rather than hang.'}
             </p>
             <ul className="br-step-list">
               {LOADING_STAGES.map((label, idx) => (
@@ -1708,6 +1734,20 @@ export default function WorkspacePage() {
                 <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
                 <div>
                   <strong>Rule-based mode:</strong> AI verification is offline, so fewer items are marked Confirmed.
+                  {result.degradedReason && (
+                    <div style={{ marginTop: 4, fontSize: '0.85rem' }}>
+                      {String(result.degradedReason).slice(0, 240)}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className="br-btn br-btn-secondary br-btn-sm"
+                    style={{ marginTop: 8 }}
+                    onClick={() => handleAnalyze()}
+                    disabled={loading}
+                  >
+                    Retry AI analysis
+                  </button>
                 </div>
               </div>
             )}

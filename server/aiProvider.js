@@ -8,7 +8,10 @@ import {
   formatAjvErrors
 } from '../shared/schemas.js';
 
-const PROVIDER_TIMEOUT_MS = Number(process.env.PROVIDER_TIMEOUT_MS || 45000);
+const PROVIDER_TIMEOUT_MS = Number(process.env.PROVIDER_TIMEOUT_MS || 25000);
+// Gemini retires model IDs for new API keys. Keep this on a current Flash-class
+// model; override per deployment with GEMINI_MODEL. Verify with /api/settings/test-provider.
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const GROQ_BASE_URL = 'https://api.groq.com/openai/v1';
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -38,7 +41,7 @@ function providerKey(provider, providerConfig = null) {
 
 function providerModel(provider, providerConfig = null) {
   if (provider === 'gemini') {
-    return cleanKey(providerConfig?.geminiModel) || cleanKey(process.env.GEMINI_MODEL) || 'gemini-2.5-flash';
+    return cleanKey(providerConfig?.geminiModel) || cleanKey(process.env.GEMINI_MODEL) || DEFAULT_GEMINI_MODEL;
   }
   if (provider === 'groq') {
     return cleanKey(providerConfig?.groqModel) || cleanKey(process.env.GROQ_MODEL) || 'llama-3.3-70b-versatile';
@@ -106,7 +109,7 @@ function stripJsonFences(text) {
 
 async function callGemini({ systemPrompt, userPrompt, schema, modelOverride, apiKeyOverride }) {
   const apiKey = (apiKeyOverride || process.env.GEMINI_API_KEY || '').trim();
-  const model = modelOverride || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const model = modelOverride || process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
   const url = `${GEMINI_BASE_URL}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const res = await fetch(url, {
@@ -126,7 +129,15 @@ async function callGemini({ systemPrompt, userPrompt, schema, modelOverride, api
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    const err = new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`);
+    let apiMsg = '';
+    try {
+      const parsed = JSON.parse(errText);
+      apiMsg = parsed?.error?.message || parsed?.message || '';
+    } catch {
+      // Keep the raw body when it is not JSON.
+    }
+    const detail = (apiMsg || errText).replace(/\s+/g, ' ').trim().slice(0, 200);
+    const err = new Error(`Gemini HTTP ${res.status}: ${detail}`);
     err.httpStatus = res.status;
     throw err;
   }
@@ -268,22 +279,29 @@ async function invokeStructuredWithRepair({ provider, systemPrompt, userPrompt, 
       lastError = formatAjvErrors(validator.errors);
     } catch (err) {
       schemaFailed = false;
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        const timeoutError = new Error(
+          `Provider call timed out after ${PROVIDER_TIMEOUT_MS} ms. Retry, or choose a faster Flash-Lite class model in Settings.`
+        );
+        timeoutError.timedOut = true;
+        throw timeoutError;
+      }
       lastError = err.message;
       // On transient 503/429 from Gemini, wait briefly and try the fast model if a different one is configured.
       if (provider === 'gemini' && (err.httpStatus === 503 || err.httpStatus === 429)) {
         await new Promise((r) => setTimeout(r, 700));
-        const configuredModel = overrides.modelOverride || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-        if (configuredModel !== 'gemini-2.5-flash') {
+        const configuredModel = overrides.modelOverride || process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+        if (configuredModel !== DEFAULT_GEMINI_MODEL) {
           try {
             const fallbackParsed = await callGemini({
               systemPrompt,
               userPrompt,
               schema,
-              modelOverride: 'gemini-2.5-flash',
+              modelOverride: DEFAULT_GEMINI_MODEL,
               apiKeyOverride: overrides.apiKeyOverride
             });
             if (validator(fallbackParsed)) {
-              return { ok: true, data: fallbackParsed, provider: 'gemini:gemini-2.5-flash', repaired: false };
+              return { ok: true, data: fallbackParsed, provider: `gemini:${DEFAULT_GEMINI_MODEL}`, repaired: false };
             }
           } catch {
             // Continue to the normal retry/fallback path.
@@ -302,12 +320,21 @@ async function callWithFallback(params) {
     return { ok: false, error: 'NO_PROVIDER_CONFIGURED' };
   }
 
+  let lastError = 'ALL_PROVIDERS_FAILED';
   for (const provider of providers) {
-    const result = await invokeStructuredWithRepair({ provider, ...params });
+    let result;
+    try {
+      result = await invokeStructuredWithRepair({ provider, ...params });
+    } catch (err) {
+      // Timeouts fail fast instead of spending another timeout on the next provider.
+      if (err?.timedOut) return { ok: false, error: err.message, timedOut: true };
+      result = { ok: false, error: err.message, provider };
+    }
     if (result.ok) return result;
+    if (result.error) lastError = result.error;
   }
 
-  return { ok: false, error: 'ALL_PROVIDERS_FAILED' };
+  return { ok: false, error: lastError };
 }
 
 export async function testGeminiConnection({ apiKey, model }) {
@@ -315,7 +342,7 @@ export async function testGeminiConnection({ apiKey, model }) {
   if (!key || key.length < 10) {
     return { ok: false, status: 400, error: 'Please enter a valid Gemini API key.' };
   }
-  const targetModel = cleanKey(model) || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const targetModel = cleanKey(model) || process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
   const url = `${GEMINI_BASE_URL}/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(key)}`;
 
   try {

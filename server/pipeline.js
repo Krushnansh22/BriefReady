@@ -27,6 +27,10 @@ export async function runAnalysisPipeline({ analysisId, requestHash, originalReq
   const stageTimings = {};
   let degradedMode = forceDegraded || !hasAnyProviderConfigured(providerConfig);
   let activeProvider = 'rules_only';
+  let degradedReason = '';
+  if (degradedMode && !forceDegraded) {
+    degradedReason = 'No AI provider is configured for the server. Add a key in Settings or set GEMINI_API_KEY.';
+  }
 
   // Step 5-6: Context + Candidate Extraction (Call 1 or Rules Fallback)
   const tExtractStart = Date.now();
@@ -39,6 +43,7 @@ export async function runAnalysisPipeline({ analysisId, requestHash, originalReq
       activeProvider = call1.provider;
     } else {
       degradedMode = true;
+      degradedReason = call1.error || 'The AI provider did not complete extraction.';
     }
   }
 
@@ -82,6 +87,7 @@ export async function runAnalysisPipeline({ analysisId, requestHash, originalReq
         }
       } else {
         degradedMode = true;
+        degradedReason = call2.error || 'The AI provider did not complete semantic verification.';
       }
     }
   }
@@ -194,6 +200,7 @@ export async function runAnalysisPipeline({ analysisId, requestHash, originalReq
     originalRequest,
     mode: degradedMode ? 'degraded_rules_only' : 'ai_verified',
     provider: degradedMode ? 'rules_only' : activeProvider,
+    degradedReason: degradedMode ? degradedReason || 'AI verification was unavailable.' : null,
     isProjectRequest: extraction.isProjectRequest,
     nonProjectReason: extraction.nonProjectReason || null,
     context: extraction.context,

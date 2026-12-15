@@ -50,7 +50,7 @@ export default function SignInPage() {
             </div>
             <div className="br-auth-perk">
               <Lock size={16} />
-              <span>The workspace also works without an account</span>
+              <span>Sign in to analyze requests, save briefs, and share status links</span>
             </div>
           </div>
         </div>
