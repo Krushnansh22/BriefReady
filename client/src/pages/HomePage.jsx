@@ -79,7 +79,7 @@ export default function HomePage() {
             </p>
 
             <div className="br-hero-ctas">
-              <Link to="/workspace" className="br-btn br-btn-primary br-btn-lg">
+              <Link to="/workspace?new=1" className="br-btn br-btn-primary br-btn-lg">
                 Start a brief <ArrowRight size={16} />
               </Link>
               <Link to="/how-it-works" className="br-btn br-btn-lg">
@@ -162,7 +162,7 @@ export default function HomePage() {
             <p>No credit card. Bring a client message and see the gaps in seconds.</p>
           </div>
           <div className="br-cta-actions">
-            <Link to="/workspace" className="br-btn br-btn-primary br-btn-lg">
+            <Link to="/workspace?new=1" className="br-btn br-btn-primary br-btn-lg">
               <Sparkles size={16} /> Start a brief
             </Link>
             <Link to="/briefs" className="br-btn br-btn-lg">

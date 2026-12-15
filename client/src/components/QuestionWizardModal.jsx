@@ -138,7 +138,8 @@ function inferControlConfig(question) {
 }
 
 const REASON_PRESETS = [
-  'Confirmed by client',
+  'Team decision — client has not confirmed this',
+  'Confirmed by client (quote recorded)',
   'Standard project scope decision',
   'Technical / delivery constraint',
   'Custom reason…'
@@ -341,7 +342,7 @@ export default function QuestionWizardModal({
       return;
     }
     const finalReason =
-      reasonPreset === 'Custom reason…' ? customReason.trim() || 'Confirmed by user' : reasonPreset;
+      reasonPreset === 'Custom reason…' ? customReason.trim() || 'Recorded by the team' : reasonPreset;
 
     onAnswerQuestion({
       question: currentQuestion,
