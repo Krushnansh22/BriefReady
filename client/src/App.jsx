@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-route
 import { AuthProvider, useAuth } from './context/AuthContext.jsx';
 import Navbar from './components/Navbar.jsx';
 import Footer from './components/Footer.jsx';
+import OnboardingTour from './components/OnboardingTour.jsx';
 
 // Routes are split into their own chunks so the initial load only ships the shell.
 const SampleBriefPage = lazy(() => import('./pages/SampleBriefPage.jsx'));
@@ -70,6 +71,13 @@ function ProtectedRoute({ children }) {
   return currentUser ? children : <Navigate to="/signin" state={{ from: location }} replace />;
 }
 
+function OnboardingPrompt() {
+  const { currentUser, onboardingPending, completeOnboarding } = useAuth();
+
+  if (!currentUser || !onboardingPending) return null;
+  return <OnboardingTour role={currentUser.role} onComplete={completeOnboarding} />;
+}
+
 export default function App() {
   return (
     <BrowserRouter>
@@ -134,6 +142,7 @@ export default function App() {
               </Routes>
             </Suspense>
           </div>
+          <OnboardingPrompt />
           <Footer />
         </div>
       </AuthProvider>

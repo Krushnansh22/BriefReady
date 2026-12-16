@@ -10,13 +10,14 @@ import {
   Settings,
   FolderKanban,
   Briefcase,
-  LayoutDashboard
+  LayoutDashboard,
+  HelpCircle
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import ApiSettingsModal from './ApiSettingsModal.jsx';
 
 export default function Navbar() {
-  const { currentUser, customAiKey, logout } = useAuth();
+  const { currentUser, customAiKey, logout, startOnboarding } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const navigate = useNavigate();
@@ -153,6 +154,24 @@ export default function Navbar() {
           </button>
         </div>
       </div>
+
+      {currentUser && (
+        <button
+          type="button"
+          className="br-tour-help-button"
+          aria-label="Start the BriefReady tutorial"
+          aria-describedby="br-tour-help-tooltip"
+          onClick={() => {
+            navigate(isClient ? '/dashboard' : '/workspace');
+            startOnboarding();
+          }}
+        >
+          <HelpCircle size={23} aria-hidden="true" />
+          <span id="br-tour-help-tooltip" role="tooltip" className="br-tour-help-tooltip">
+            Take the guided tour of your workspace and its features.
+          </span>
+        </button>
+      )}
 
       {mobileOpen && (
         <div className="br-mobile-drawer">

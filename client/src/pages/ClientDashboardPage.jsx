@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Send,
   Share2,
+  Trash2,
   Users,
   X
 } from 'lucide-react';
@@ -23,6 +24,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { deriveProjectSummary } from '../../../shared/projectMeta.js';
 import { formatHistoryTime } from '../utils/historyGroups.js';
 import ModalFrame from '../components/ModalFrame.jsx';
+import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import ShareModal from '../components/ShareModal.jsx';
 
 function summarize(brief) {
@@ -61,6 +63,9 @@ export default function ClientDashboardPage() {
   const [newProjectBusy, setNewProjectBusy] = useState(false);
   const [newProjectError, setNewProjectError] = useState('');
   const [shareBrief, setShareBrief] = useState(null);
+  const [projectToDelete, setProjectToDelete] = useState(null);
+  const [deletingProjectId, setDeletingProjectId] = useState(null);
+  const [projectDeleteError, setProjectDeleteError] = useState('');
 
   const load = useCallback(async () => {
     if (!authToken) return;
@@ -226,6 +231,27 @@ export default function ClientDashboardPage() {
     }
   }
 
+  async function deleteProject(brief) {
+    if (!authToken || deletingProjectId) return;
+    setDeletingProjectId(brief._id);
+    setProjectDeleteError('');
+    try {
+      const res = await fetch(`/api/briefs/${encodeURIComponent(brief._id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not delete this project.');
+      setBriefs((current) => current.filter((item) => item._id !== brief._id));
+      setThreads((current) => current.filter((thread) => thread.briefId !== brief._id));
+      setProjectToDelete(null);
+    } catch (err) {
+      setProjectDeleteError(err.message || 'Could not delete this project.');
+    } finally {
+      setDeletingProjectId(null);
+    }
+  }
+
   async function openShare(brief) {
     if (!authToken) return;
     setShareBrief(brief);
@@ -254,7 +280,7 @@ export default function ClientDashboardPage() {
 
   return (
     <main className="br-page br-page-airy">
-      <section className="br-page-hero">
+      <section className="br-page-hero" data-tour="dashboard-overview">
         <div className="br-card-header-row">
           <div>
             <span className="br-mono-tag">CLIENT DASHBOARD</span>
@@ -271,6 +297,7 @@ export default function ClientDashboardPage() {
             <button
               type="button"
               className="br-btn br-btn-sm"
+              data-tour="dashboard-create"
               onClick={() => {
                 setNewProjectError('');
                 setShowNewProject(true);
@@ -300,7 +327,7 @@ export default function ClientDashboardPage() {
           <div className="br-stat-num">{shared.length}</div>
           <div className="br-stat-label">Shared with you</div>
         </div>
-        <div className="br-stat-box" style={{ background: 'var(--status-missing-bg)' }}>
+        <div className="br-stat-box" data-tour="dashboard-activity" style={{ background: 'var(--status-missing-bg)' }}>
           <div className="br-stat-num">{threads.length + openQuestions + openFeedback}</div>
           <div className="br-stat-label">Open questions &amp; feedback</div>
         </div>
@@ -311,7 +338,7 @@ export default function ClientDashboardPage() {
       </div>
 
       {threads.length > 0 && (
-        <section className="br-section">
+        <section className="br-section" data-tour="dashboard-questions">
           <div className="br-card-header-row" style={{ marginBottom: '0.75rem' }}>
             <div>
               <h2 className="br-history-group-label" style={{ margin: 0 }}>
@@ -402,7 +429,7 @@ export default function ClientDashboardPage() {
         </section>
       )}
 
-      <section className="br-section">
+      <section className="br-section" data-tour="dashboard-owned">
         <div className="br-card-header-row" style={{ marginBottom: '0.75rem' }}>
           <div>
             <h2 className="br-history-group-label" style={{ margin: 0 }}>
@@ -473,6 +500,17 @@ export default function ClientDashboardPage() {
                   <button type="button" className="br-btn br-btn-sm br-btn-share" onClick={() => openShare(brief)}>
                     <Share2 size={14} /> Share
                   </button>
+                  <button
+                    type="button"
+                    className="br-btn br-btn-sm br-btn-danger"
+                    onClick={() => {
+                      setProjectDeleteError('');
+                      setProjectToDelete(brief);
+                    }}
+                    aria-label={`Delete ${brief.projectTitle}`}
+                  >
+                    <Trash2 size={14} /> Delete
+                  </button>
                 </div>
               </article>
             ))}
@@ -480,7 +518,7 @@ export default function ClientDashboardPage() {
         )}
       </section>
 
-      <section className="br-section">
+      <section className="br-section" data-tour="dashboard-shared">
         <div className="br-card-header-row" style={{ marginBottom: '0.75rem' }}>
           <div>
             <h2 className="br-history-group-label" style={{ margin: 0 }}>
@@ -550,7 +588,7 @@ export default function ClientDashboardPage() {
         )}
       </section>
 
-      <section className="br-section">
+      <section className="br-section" data-tour="dashboard-requests">
         <div className="br-card-header-row" style={{ marginBottom: '0.75rem' }}>
           <div>
             <h2 className="br-history-group-label" style={{ margin: 0 }}>
@@ -688,6 +726,23 @@ export default function ClientDashboardPage() {
             </form>
           </div>
         </ModalFrame>
+      )}
+
+      {projectToDelete && (
+        <ConfirmDialog
+          title="Delete project?"
+          confirmLabel="Delete project"
+          onCancel={() => {
+            setProjectDeleteError('');
+            setProjectToDelete(null);
+          }}
+          onConfirm={() => deleteProject(projectToDelete)}
+          confirmationText={projectToDelete.projectTitle}
+          busy={deletingProjectId === projectToDelete._id}
+          error={projectDeleteError}
+        >
+          “{projectToDelete.projectTitle}” and its versions will be permanently deleted.
+        </ConfirmDialog>
       )}
 
       <ShareModal

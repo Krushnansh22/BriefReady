@@ -4,6 +4,9 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import App from '../client/src/App.jsx';
+import { AuthProvider, useAuth } from '../client/src/context/AuthContext.jsx';
+import ConfirmDialog from '../client/src/components/ConfirmDialog.jsx';
+import OnboardingTour from '../client/src/components/OnboardingTour.jsx';
 import { parseVoiceIntent, VOICE_INTENTS } from '../shared/voiceIntentParser.js';
 import { diffBriefVersions } from '../shared/briefDiff.js';
 import { buildVersionRecord } from '../shared/briefState.js';
@@ -17,6 +20,36 @@ import {
 
 const REQUEST_TEXT =
   'We need a bakery website with Home and Contact pages. We do not need a blog. Launch by 15 March.';
+
+if (!HTMLDialogElement.prototype.showModal) {
+  HTMLDialogElement.prototype.showModal = function showModal() {
+    this.setAttribute('open', '');
+  };
+}
+if (!HTMLDialogElement.prototype.close) {
+  HTMLDialogElement.prototype.close = function close() {
+    this.removeAttribute('open');
+  };
+}
+
+function AuthOnboardingHarness() {
+  const { register, onboardingPending, completeOnboarding } = useAuth();
+  return React.createElement(
+    React.Fragment,
+    null,
+    React.createElement('button', {
+      type: 'button',
+      onClick: () => register({
+        name: 'Priya Sharma',
+        email: 'priya@example.com',
+        password: 'secure123',
+        role: 'client'
+      })
+    }, 'Create account'),
+    React.createElement('output', null, onboardingPending ? 'tour pending' : 'tour complete'),
+    React.createElement('button', { type: 'button', onClick: completeOnboarding }, 'Complete tour')
+  );
+}
 
 function fakeAnalysis(overrides = {}) {
   return {
@@ -130,6 +163,7 @@ describe('Client voice and shared helpers', () => {
       field: 'budget',
       value: 'two thousand rupees'
     });
+
     const deadline = parseVoiceIntent('change deadline to April 10');
     expect(deadline).toMatchObject({ field: 'targetDeadline', value: 'April 10' });
     const title = parseVoiceIntent('rename project to Bakery Site');
@@ -184,5 +218,76 @@ describe('Client voice and shared helpers', () => {
     expect(diff.hasPrevious).toBe(true);
     expect(diff.counts.resolved + diff.counts.updated).toBeGreaterThan(0);
     expect(diff.counts.added).toBeGreaterThan(0);
+  });
+});
+
+describe('Onboarding and destructive confirmations', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it('starts the getting-started tour after registration and clears it when completed', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      if (String(url).endsWith('/register')) {
+        return {
+          ok: true,
+          json: async () => ({
+            token: 'new-account-token',
+            user: { id: 'user-1', name: 'Priya Sharma', role: 'client' }
+          })
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ user: { id: 'user-1', name: 'Priya Sharma', role: 'client' } })
+      };
+    }));
+
+    render(React.createElement(AuthProvider, null, React.createElement(AuthOnboardingHarness)));
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
+    expect(await screen.findByText('tour pending')).toBeTruthy();
+    expect(localStorage.getItem('briefready_onboarding_pending_v1')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Complete tour' }));
+    expect(screen.getByText('tour complete')).toBeTruthy();
+    expect(localStorage.getItem('briefready_onboarding_pending_v1')).toBeNull();
+  });
+
+  it('shows role-specific tour steps and supports next and skip', () => {
+    const onComplete = vi.fn();
+    render(React.createElement(OnboardingTour, { role: 'client', onComplete }));
+
+    expect(screen.getByRole('heading', { name: 'Welcome to your workspace' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByRole('heading', { name: 'Create a project' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Skip tour' }));
+    expect(onComplete).toHaveBeenCalledOnce();
+  });
+
+  it('requires an exact project-name match before enabling deletion', () => {
+    const onConfirm = vi.fn();
+    render(React.createElement(ConfirmDialog, {
+      title: 'Delete project?',
+      confirmLabel: 'Delete project',
+      confirmationText: 'Bakery Website',
+      onCancel: vi.fn(),
+      onConfirm
+    }, 'This project and its versions will be permanently deleted.'));
+
+    const confirmButton = screen.getByRole('button', { name: 'Delete project' });
+    const nameInput = screen.getByLabelText('Type Bakery Website to confirm');
+    expect(confirmButton.disabled).toBe(true);
+
+    fireEvent.change(nameInput, { target: { value: 'bakery website' } });
+    expect(confirmButton.disabled).toBe(true);
+    fireEvent.change(nameInput, { target: { value: 'Bakery Website' } });
+    expect(confirmButton.disabled).toBe(false);
+    fireEvent.click(confirmButton);
+    expect(onConfirm).toHaveBeenCalledOnce();
   });
 });

@@ -4,6 +4,7 @@ const AUTH_TOKEN_KEY = 'briefready_auth_token_v1';
 const AI_PROVIDER_KEY = 'briefready_ai_provider_v1';
 const AI_KEY_KEY = 'briefready_ai_key_v1';
 const AI_MODEL_KEY = 'briefready_ai_model_v1';
+const ONBOARDING_PENDING_KEY = 'briefready_onboarding_pending_v1';
 
 export const AI_PROVIDERS = [
   { id: 'gemini', label: 'Google Gemini' },
@@ -27,6 +28,9 @@ const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [authToken, setAuthToken] = useState(() => readStored(AUTH_TOKEN_KEY));
+  const [onboardingPending, setOnboardingPending] = useState(
+    () => readStored(ONBOARDING_PENDING_KEY) === 'true'
+  );
   const [currentUser, setCurrentUser] = useState(null);
   const [sessionError, setSessionError] = useState(false);
   const [sessionAttempt, setSessionAttempt] = useState(0);
@@ -45,6 +49,7 @@ export function AuthProvider({ children }) {
   const logout = useCallback(() => {
     try {
       localStorage.removeItem(AUTH_TOKEN_KEY);
+      localStorage.removeItem(ONBOARDING_PENDING_KEY);
       localStorage.removeItem(AI_PROVIDER_KEY);
       localStorage.removeItem(AI_KEY_KEY);
       localStorage.removeItem(AI_MODEL_KEY);
@@ -58,6 +63,7 @@ export function AuthProvider({ children }) {
       // ignore
     }
     setAuthToken('');
+    setOnboardingPending(false);
     setCurrentUser(null);
     setCustomAiProvider('gemini');
     setRememberAiKey(false);
@@ -129,9 +135,33 @@ export function AuthProvider({ children }) {
       throw new Error(data.error || 'Registration failed.');
     }
     localStorage.setItem(AUTH_TOKEN_KEY, data.token);
+    try {
+      localStorage.setItem(ONBOARDING_PENDING_KEY, 'true');
+    } catch {
+      // The tour still appears in this session if storage is unavailable.
+    }
     setAuthToken(data.token);
+    setOnboardingPending(true);
     setCurrentUser(data.user);
     return data.user;
+  }, []);
+
+  const completeOnboarding = useCallback(() => {
+    try {
+      localStorage.removeItem(ONBOARDING_PENDING_KEY);
+    } catch {
+      // Keep the in-memory completion even if storage is unavailable.
+    }
+    setOnboardingPending(false);
+  }, []);
+
+  const startOnboarding = useCallback(() => {
+    try {
+      localStorage.setItem(ONBOARDING_PENDING_KEY, 'true');
+    } catch {
+      // The tour still appears in this session if storage is unavailable.
+    }
+    setOnboardingPending(true);
   }, []);
 
   const saveCustomAiSettings = useCallback(({ provider, apiKey, model, remember = false }) => {
@@ -187,6 +217,9 @@ export function AuthProvider({ children }) {
       value={{
         authToken,
         currentUser,
+        onboardingPending,
+        completeOnboarding,
+        startOnboarding,
         authLoading,
         sessionError,
         retrySession,

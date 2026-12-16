@@ -61,6 +61,7 @@ export default function SavedBriefsPage() {
   const location = useLocation();
   const justSaved = Boolean(location.state?.justSaved);
   const [projectToDelete, setProjectToDelete] = useState(null);
+  const [deletingProjectId, setDeletingProjectId] = useState(null);
   const [briefs, setBriefs] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -99,8 +100,9 @@ export default function SavedBriefsPage() {
   }, [authToken, fetchBriefs]);
 
   async function handleDelete(brief) {
-    if (!authToken) return;
-    setProjectToDelete(null);
+    if (!authToken || deletingProjectId) return;
+    setDeletingProjectId(brief._id);
+    setError(null);
     try {
       const res = await fetch(`/api/briefs/${brief._id}`, {
         method: 'DELETE',
@@ -111,6 +113,7 @@ export default function SavedBriefsPage() {
         throw new Error(data.error || 'Could not delete this project.');
       }
       setBriefs((prev) => prev.filter((item) => item._id !== brief._id));
+      setProjectToDelete(null);
       try {
         const raw = localStorage.getItem(RESUME_KEY);
         if (raw && JSON.parse(raw)?.id === brief._id) localStorage.removeItem(RESUME_KEY);
@@ -119,6 +122,8 @@ export default function SavedBriefsPage() {
       }
     } catch (err) {
       setError(err.message || 'Failed to delete project.');
+    } finally {
+      setDeletingProjectId(null);
     }
   }
 
@@ -576,7 +581,10 @@ export default function SavedBriefsPage() {
                               <button
                                 type="button"
                                 className="br-btn br-btn-sm br-btn-danger br-icon-btn"
-                                onClick={() => setProjectToDelete(brief)}
+                                onClick={() => {
+                                  setError(null);
+                                  setProjectToDelete(brief);
+                                }}
                                 aria-label={`Delete ${brief.projectTitle}`}
                               >
                                 <Trash2 size={14} />
@@ -597,7 +605,10 @@ export default function SavedBriefsPage() {
       {projectToDelete && (
         <ConfirmDialog title="Delete project?" confirmLabel="Delete project"
           onCancel={() => setProjectToDelete(null)}
-          onConfirm={() => handleDelete(projectToDelete)}>
+          onConfirm={() => handleDelete(projectToDelete)}
+          confirmationText={projectToDelete.projectTitle}
+          busy={deletingProjectId === projectToDelete._id}
+          error={error}>
           “{projectToDelete.projectTitle}” and its versions will be permanently deleted.
         </ConfirmDialog>
       )}

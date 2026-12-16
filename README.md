@@ -27,6 +27,7 @@ Client requests arrive in emails or chat messages with confirmed deliverables, e
 
 - **Evidence-Grounded Pipeline:** Deterministic verification gates (`EGRV`, `CAMRD`, `ICQP`, and conflict detection) ensure AI models only propose candidates and never invent confirmed facts.
 - **Role-Aware Collaboration:** Developer and client accounts with separate authorities, a public client request board (`/requests`), read-only cross-role views, two-way feedback threads, and client question answering.
+- **Guided Onboarding & Safer Deletes:** New accounts get a skippable, role-specific spotlight tour, which can be restarted from the floating help button; deleting an owned project requires typing its exact name.
 - **Versioned Briefs & Sharing:** Named/pinned revisions with deterministic diffs, revocable share links with QR handoff, and client approval tracking.
 - **Executive Summary & Exports:** Every project generates an executive summary covering scope and unresolved gaps, viewable in the UI and included in browser-side PDF, DOCX, and Markdown exports.
 - **Voice Guidance & Rules-Only Fallback:** Optional Web Speech API walkthroughs and a deterministic rules-only mode when no AI provider key is configured.

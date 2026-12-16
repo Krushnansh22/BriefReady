@@ -8,10 +8,7 @@ const ROLE_ICONS = { client: Briefcase, developer: Code2 };
 
 function DemoAccessCard({ account, label, description, busy, onSignIn, onFill }) {
   return (
-    <div
-      className="br-demo-card"
-      style={{ marginTop: 12, padding: 14, border: '1px dashed var(--border-strong, #c9c9c9)', borderRadius: 10 }}
-    >
+    <div className="br-demo-card">
       <div className="br-card-header-row" style={{ marginBottom: 6 }}>
         <strong>{label}</strong>
         <span className="br-mono-tag">DEMO</span>
@@ -114,6 +111,27 @@ export default function SignInPage() {
               <span>Sign in to analyze requests, save briefs, and share status links</span>
             </div>
           </div>
+
+          {!currentUser && (
+            <div className="br-auth-demo-grid" aria-label="Demo sign-in accounts">
+              <DemoAccessCard
+                account={DEMO_ACCOUNT}
+                label="Tester / Judge demo — Developer"
+                description="Seeded developer account for creating briefs, versions, and share links."
+                busy={submitting}
+                onSignIn={handleDemoSignIn}
+                onFill={fillDemoCredentials}
+              />
+              <DemoAccessCard
+                account={DEMO_CLIENT_ACCOUNT}
+                label="Tester / Judge demo — Client"
+                description="Seeded client account for reviewing shared briefs and answering open questions."
+                busy={submitting}
+                onSignIn={handleDemoSignIn}
+                onFill={fillDemoCredentials}
+              />
+            </div>
+          )}
         </div>
 
         <div className="br-card br-auth-card">
@@ -215,23 +233,6 @@ export default function SignInPage() {
                 New here? <Link to="/register" state={{ from: redirectTo }}>Create an account</Link>
               </p>
             </form>
-
-            <DemoAccessCard
-              account={DEMO_ACCOUNT}
-              label="Tester / Judge demo — Developer"
-              description="Seeded developer account for creating briefs, versions, and share links."
-              busy={submitting}
-              onSignIn={handleDemoSignIn}
-              onFill={fillDemoCredentials}
-            />
-            <DemoAccessCard
-              account={DEMO_CLIENT_ACCOUNT}
-              label="Tester / Judge demo — Client"
-              description="Seeded client account for reviewing shared briefs and answering open questions."
-              busy={submitting}
-              onSignIn={handleDemoSignIn}
-              onFill={fillDemoCredentials}
-            />
             </>
           )}
         </div>

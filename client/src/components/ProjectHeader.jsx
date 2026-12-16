@@ -74,7 +74,7 @@ export default function ProjectHeader({
   }
 
   return (
-    <header className="br-project-header">
+    <header className="br-project-header" data-tour="workspace-summary">
       <div className="br-project-head-main">
         <div className="br-project-crumb">
           <span className="br-mono-tag">{projectTypeLabel}</span>
@@ -117,7 +117,7 @@ export default function ProjectHeader({
         </div>
       </div>
 
-      <div className="br-project-head-actions">
+      <div className="br-project-head-actions" data-tour="workspace-actions">
         {isOwner && !finalizing && questionCount > 0 && (
           <button type="button" className="br-btn br-btn-sm br-btn-primary" onClick={onOpenQuestions}>
             <MessageSquareMore size={14} /> Review questions ({questionCount})

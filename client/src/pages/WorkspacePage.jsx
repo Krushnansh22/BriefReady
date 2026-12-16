@@ -128,6 +128,7 @@ export default function WorkspacePage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [projectToDelete, setProjectToDelete] = useState(null);
+  const [deletingProjectId, setDeletingProjectId] = useState(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const briefParam = searchParams.get('brief');
   const isNewRequest = searchParams.get('new') === '1';
@@ -538,8 +539,8 @@ export default function WorkspacePage() {
   }
 
   async function handleDeleteHistory(brief) {
-    if (!brief?._id || !authToken) return;
-    setProjectToDelete(null);
+    if (!brief?._id || !authToken || deletingProjectId) return;
+    setDeletingProjectId(brief._id);
     setHistoryError(null);
     try {
       const res = await fetch(`/api/briefs/${brief._id}`, {
@@ -574,8 +575,11 @@ export default function WorkspacePage() {
       }
       setHistoryRevision((revision) => revision + 1);
       setLiveAnnouncement(`Deleted ${brief.projectTitle} from history.`);
+      setProjectToDelete(null);
     } catch (err) {
       setHistoryError(err.message || 'Could not delete this workspace.');
+    } finally {
+      setDeletingProjectId(null);
     }
   }
 
@@ -1700,7 +1704,7 @@ export default function WorkspacePage() {
         {liveAnnouncement}
       </div>
 
-      <main className="br-container br-workspace-page">
+      <main className="br-container br-workspace-page" data-tour="workspace-home">
         {result && !restoringBrief && (
           <ProjectHeader
             projectTitle={projectTitle || deriveProjectTitle(result, userOverrides)}
@@ -1798,7 +1802,7 @@ export default function WorkspacePage() {
 
         {/* Input View (contributors only) */}
         {!result && !loading && !restoringBrief && currentUser?.role !== 'client' && (
-          <section className="br-input-shell" aria-label="Paste client project request">
+          <section className="br-input-shell" aria-label="Paste client project request" data-tour="workspace-input">
             {resumeHint && (
               <div className="br-banner br-banner-blue br-resume-banner" role="status">
                 <History size={17} style={{ flexShrink: 0 }} />
@@ -1860,7 +1864,7 @@ export default function WorkspacePage() {
             <form className="br-card" onSubmit={handleAnalyze}>
               <div className="br-card-header">
                 <div>
-                  <strong>Paste Client Request</strong>
+                  <strong data-tour="workspace-intro">Paste Client Request</strong>
                   <div style={{ fontSize: '0.82rem', color: 'var(--ink-secondary)' }}>
                     See what is confirmed, what is unclear, and what to ask — before work begins.
                   </div>
@@ -1877,6 +1881,7 @@ export default function WorkspacePage() {
                 <button
                   type="button"
                   className="br-btn br-btn-sm"
+                  data-tour="workspace-history"
                   onClick={() => setShowHistory(true)}
                 >
                   <History size={14} /> History
@@ -2068,6 +2073,7 @@ export default function WorkspacePage() {
                 <textarea
                   id="client-request-input"
                   className="br-textarea"
+                  data-tour="workspace-request"
                   placeholder='Describe in one sentence or paste a client email…'
                   value={requestText}
                   readOnly={sourceLocked}
@@ -2106,7 +2112,7 @@ export default function WorkspacePage() {
                   )}
                 </div>
 
-                <button type="submit" className="br-btn br-btn-primary">
+                <button type="submit" className="br-btn br-btn-primary" data-tour="workspace-analyze">
                   {sourceLocked ? 'Analyze this request' : 'Analyze Request'}
                 </button>
               </div>
@@ -2200,7 +2206,7 @@ export default function WorkspacePage() {
             <div className="br-view-switcher" aria-label="Workspace views">
               <div className="br-view-group">
                 <span className="br-view-label">Workflow</span>
-                <nav className="br-workflow" aria-label="Brief workflow">
+                <nav className="br-workflow" aria-label="Brief workflow" data-tour="workspace-workflow">
                   {[
                     ['requirements', 'Review scope'],
                     ['questions', 'Resolve decisions'],
@@ -2208,6 +2214,7 @@ export default function WorkspacePage() {
                   ].map(([view, label]) => (
                     <button key={view} type="button"
                       className={`br-btn br-btn-sm ${activeTab === view ? 'br-btn-primary' : ''}`}
+                      data-tour={view === 'questions' ? 'workflow-questions' : undefined}
                       aria-current={activeTab === view ? 'step' : undefined}
                       onClick={() => setActiveTab(view)}>
                       {label}{view === 'questions' && questions.length > 0 ? ` (${questions.length})` : ''}
@@ -2451,7 +2458,7 @@ export default function WorkspacePage() {
                   <div>
                     {/* 1. CONFIRMED */}
                     {(statusFilter === 'all' || statusFilter === 'confirmed') && (
-                    <div className="br-section-group">
+                    <div className="br-section-group" data-tour="workspace-evidence">
                       <h2 className="br-section-heading">
                         <span>1. Confirmed (Client Wrote)</span>
                         <span className="br-badge br-badge-confirmed">
@@ -3573,7 +3580,10 @@ export default function WorkspacePage() {
         {projectToDelete && (
           <ConfirmDialog title="Delete project?" confirmLabel="Delete project"
             onCancel={() => setProjectToDelete(null)}
-            onConfirm={() => handleDeleteHistory(projectToDelete)}>
+            onConfirm={() => handleDeleteHistory(projectToDelete)}
+            confirmationText={projectToDelete.projectTitle}
+            busy={deletingProjectId === projectToDelete._id}
+            error={historyError}>
             “{projectToDelete.projectTitle}” and its versions will be permanently deleted.
           </ConfirmDialog>
         )}
