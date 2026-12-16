@@ -38,8 +38,10 @@ function reportOutline(data) {
   return [
     { title: 'Executive summary', groups: [
       { entries: [
-        record(`${data.counts.confirmed || 0} confirmed · ${data.unclear.length} unclear · ${data.missing.length} missing · ${data.questions.length} open ${data.questions.length === 1 ? 'question' : 'questions'}`,
-          'Working brief for review. Confirmed items are backed by client evidence. Team decisions are recorded separately.')
+        record(
+          data.executiveSummary || 'Working brief for review.',
+          `${data.counts.confirmed || 0} confirmed · ${data.unclear.length} unclear · ${data.missing.length} missing · ${data.questions.length} open ${data.questions.length === 1 ? 'question' : 'questions'}`
+        )
       ] },
       { title: 'Project parameters', entries: overview }
     ] },
@@ -77,16 +79,6 @@ function reportOutline(data) {
         'This report reflects the workspace at the time of export.')] }
     ] }
   ];
-}
-
-function documentMetadata(data) {
-  return [
-    data.versionLabel,
-    data.generatedLabel,
-    data.projectTypeLabel,
-    data.preparedBy && `Prepared by ${data.preparedBy}`,
-    data.clientName !== 'Client' && `Client: ${data.clientName}`
-  ].filter(Boolean).join('  |  ');
 }
 
 export async function buildPdf(data) {
@@ -127,9 +119,61 @@ export async function buildPdf(data) {
   }
 
   doc.setProperties({ title: data.reportTitle, creator: 'BriefReady' });
-  write('PROJECT BRIEF', { size: 10, bold: true, color: ACCENT });
-  write(data.title, { size: 26, bold: true, after: 10 });
-  write(documentMetadata(data), { size: 9, color: SECONDARY, after: 18 });
+
+  // Cover page: project-specific details first, separated by a clear rule.
+  const cover = data.cover || {};
+  write('PROJECT REPORT', { size: 10, bold: true, color: ACCENT, after: 4 });
+  write(data.title, { size: 28, bold: true, after: 12 });
+  write(`Prepared for ${cover.clientName || data.clientName}`, { size: 12, color: SECONDARY, after: cover.preparedBy ? 4 : 22 });
+  if (cover.preparedBy) {
+    write(`Prepared by ${cover.preparedBy}`, { size: 10.5, color: SECONDARY, after: 22 });
+  }
+
+  const coverRows = [
+    ['Client', cover.clientName || data.clientName],
+    ['Project type', cover.projectTypeLabel || data.projectTypeLabel],
+    ['Domains', cover.domainsLabel || data.domainsLabel],
+    ['Version', cover.versionLabel || data.versionLabel],
+    ['Prepared', cover.generatedLabel || data.generatedLabel],
+    ['Target deadline', cover.targetDeadline || data.targetDeadline],
+    ['Budget', cover.budget || data.budget],
+    ['Verification', cover.mode || data.mode],
+    ['Status', cover.statusLine || '']
+  ];
+  const rowHeight = 22;
+  const boxTop = y;
+  const boxHeight = coverRows.length * rowHeight + 22;
+  doc.setDrawColor(`#${LINE}`);
+  doc.setLineWidth(1);
+  doc.rect(MARGIN, boxTop, width - MARGIN * 2, boxHeight);
+  coverRows.forEach(([rowLabel, rowValue], index) => {
+    const rowY = boxTop + 13 + index * rowHeight;
+    doc.setFont('Lato', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(`#${ACCENT}`);
+    doc.text(rowLabel.toUpperCase(), MARGIN + 14, rowY, { baseline: 'top' });
+    doc.setFont('Lato', 'normal');
+    doc.setFontSize(10.5);
+    doc.setTextColor(`#${INK}`);
+    const lines = doc.splitTextToSize(String(rowValue || 'Not stated'), width - MARGIN * 2 - 190);
+    doc.text((lines[0] || 'Not stated'), MARGIN + 150, rowY, { baseline: 'top' });
+  });
+  y = boxTop + boxHeight + 20;
+
+  doc.setDrawColor(`#${ACCENT}`);
+  doc.setLineWidth(2);
+  doc.line(MARGIN, y, width - MARGIN, y);
+  doc.setLineWidth(1);
+  y += 16;
+  write('This report records the verified scope and open decisions. Confirmed facts quote client evidence; team decisions are labelled separately.', {
+    size: 10,
+    color: SECONDARY,
+    after: 0
+  });
+
+  // Sections begin on a new page so the cover reads as a distinct document page.
+  doc.addPage();
+  y = MARGIN + 6;
 
   for (const [index, section] of reportOutline(data).entries()) {
     reserve(section.groups[0].title ? 88 : 65);
@@ -166,7 +210,7 @@ export async function buildPdf(data) {
 }
 
 export async function buildDocx(data) {
-  const { Document, Paragraph, TextRun, HeadingLevel, Footer, PageNumber, AlignmentType, BorderStyle } = await import('docx');
+  const { Document, Paragraph, TextRun, HeadingLevel, Footer, PageNumber, AlignmentType, BorderStyle, PageBreak } = await import('docx');
 
   function paragraph(value, options = {}) {
     const lines = String(value).split('\n');
@@ -175,7 +219,11 @@ export async function buildDocx(data) {
       keepNext: options.keepNext,
       indent: options.indent ? { left: 200 } : undefined,
       spacing: { before: options.before || 0, after: options.after ?? 120, line: 285 },
-      border: options.rule ? { top: { style: BorderStyle.SINGLE, color: LINE, size: 6, space: 8 } } : undefined,
+      border: options.rule
+        ? { top: { style: BorderStyle.SINGLE, color: LINE, size: 6, space: 8 } }
+        : options.bottomRule
+          ? { bottom: { style: BorderStyle.SINGLE, color: ACCENT, size: 12, space: 8 } }
+          : undefined,
       children: lines.map((line, index) => new TextRun({
         text: line,
         break: index ? 1 : undefined,
@@ -187,10 +235,49 @@ export async function buildDocx(data) {
     });
   }
 
+  const cover = data.cover || {};
+  const coverRows = [
+    ['Client', cover.clientName || data.clientName],
+    ['Project type', cover.projectTypeLabel || data.projectTypeLabel],
+    ['Domains', cover.domainsLabel || data.domainsLabel],
+    ['Version', cover.versionLabel || data.versionLabel],
+    ['Prepared', cover.generatedLabel || data.generatedLabel],
+    ['Target deadline', cover.targetDeadline || data.targetDeadline],
+    ['Budget', cover.budget || data.budget],
+    ['Verification', cover.mode || data.mode],
+    ['Status', cover.statusLine || '']
+  ];
+
   const children = [
-    paragraph('PROJECT BRIEF', { size: 20, color: ACCENT, bold: true, keepNext: true }),
+    paragraph('PROJECT REPORT', { size: 20, color: ACCENT, bold: true, keepNext: true }),
     paragraph(data.title, { heading: HeadingLevel.TITLE, size: 52, bold: true, keepNext: true }),
-    paragraph(documentMetadata(data), { size: 18, color: SECONDARY, after: 300 })
+    paragraph(`Prepared for ${cover.clientName || data.clientName}`, { size: 22, color: SECONDARY, keepNext: true }),
+    ...(cover.preparedBy
+      ? [paragraph(`Prepared by ${cover.preparedBy}`, { size: 19, color: SECONDARY })]
+      : []),
+    paragraph('Project details', {
+      heading: HeadingLevel.HEADING_2,
+      size: 24,
+      color: ACCENT,
+      bold: true,
+      before: 220,
+      keepNext: true
+    }),
+    ...coverRows.map(([rowLabel, rowValue]) =>
+      paragraph(`${rowLabel}: ${rowValue || 'Not stated'}`, {
+        size: 21,
+        keepNext: true,
+        after: 60
+      })
+    ),
+    paragraph('This report records the verified scope and open decisions. Confirmed facts quote client evidence; team decisions are labelled separately.', {
+      size: 19,
+      color: SECONDARY,
+      before: 120,
+      after: 120,
+      bottomRule: true
+    }),
+    new Paragraph({ children: [new PageBreak()] })
   ];
   reportOutline(data).forEach((section, index) => {
     children.push(paragraph(`${index + 1}. ${section.title}`, {

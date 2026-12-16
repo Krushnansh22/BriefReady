@@ -280,7 +280,7 @@ export function buildSharePayload({
       ? sanitizedVersions[sanitizedVersions.length - 1].diffFromPrevious
       : null;
 
-  return {
+  const payload = {
     projectTitle: cleanString(projectTitle, 'Untitled Project Brief').slice(0, 200),
     currentVersion: Number(currentVersion) || sanitizedVersions.length || 1,
     shareUpdatedAt: shareUpdatedAt || null,
@@ -304,6 +304,152 @@ export function buildSharePayload({
     versions: sanitizedVersions,
     diff: latestDiff
   };
+
+  payload.executiveSummary = buildExecutiveSummary(payload);
+  return payload;
+}
+
+function humanizeSummaryToken(value, fallback = '') {
+  const text = cleanString(value).replace(/[_-]+/g, ' ').trim();
+  return text || fallback;
+}
+
+function formatSummaryList(items, limit = 3) {
+  const cleaned = asArray(items)
+    .map((item) => cleanString(item).replace(/\.+$/, '').trim())
+    .filter(Boolean)
+    .slice(0, limit);
+  if (cleaned.length === 0) return '';
+  if (cleaned.length === 1) return cleaned[0];
+  if (cleaned.length === 2) return `${cleaned[0]} and ${cleaned[1]}`;
+  return `${cleaned.slice(0, -1).join(', ')}, and ${cleaned[cleaned.length - 1]}`;
+}
+
+/**
+ * Build a concise, deterministic executive summary paragraph describing what
+ * the project is about and what is currently lagging behind (unresolved gaps,
+ * unclear items, open questions, or missing commercial parameters).
+ */
+export function buildExecutiveSummary({
+  result = null,
+  live = null,
+  userOverrides = {},
+  assumptionLedger = [],
+  projectTitle = '',
+  context = null,
+  flags = null,
+  confirmedItems = null,
+  userConfirmedItems = null,
+  unclearItems = null,
+  missingEssentials = null,
+  unresolvedMissing = null,
+  questions = null,
+  brief = null,
+  originalRequest = ''
+} = {}) {
+  const state =
+    live ||
+    (result
+      ? recomputeBriefState({ result, userOverrides, assumptionLedger })
+      : null);
+
+  const title =
+    cleanString(projectTitle).trim() ||
+    cleanString(userOverrides?.projectTitle).trim() ||
+    cleanString(result?.brief?.projectTitle).trim() ||
+    cleanString(brief?.projectTitle).trim() ||
+    'This project';
+
+  const ctx = context || result?.context || {};
+  const domains = asArray(ctx.domains)
+    .map((d) => humanizeSummaryToken(d))
+    .filter((d) => d && d !== 'general');
+  const shape = humanizeSummaryToken(ctx.projectShape);
+  const domainPhrase = domains.length ? `${domains.join(', ')} ` : '';
+  const shapePhrase = shape && shape !== 'unknown' ? `${shape} ` : '';
+
+  const confirmed = asArray(confirmedItems || state?.confirmedItems).filter(
+    (item) => !item?.isExclusion && item?.category !== 'exclusion'
+  );
+  const teamConfirmed = asArray(userConfirmedItems || state?.userConfirmedItems);
+  const unclear = asArray(unclearItems || state?.unclearItems);
+  const missing = asArray(unresolvedMissing || missingEssentials || state?.unresolvedMissing);
+  const openQuestions = asArray(questions || state?.questions);
+  const overview = brief?.overview || state?.brief?.overview || result?.brief?.overview || {};
+
+  const topScope = formatSummaryList(
+    confirmed.length
+      ? confirmed.map((item) => item.description || item.text)
+      : teamConfirmed.map((item) => item.description || item.text),
+    3
+  );
+
+  const deadline = cleanString(overview.targetDeadline?.value).trim();
+  const budget = cleanString(overview.budget?.value).trim();
+  const hasDeadline = Boolean(deadline && !/^to be confirmed$/i.test(deadline));
+  const hasBudget = Boolean(budget && !/^to be confirmed$/i.test(budget));
+
+  const aboutParts = [`${title} is a ${domainPhrase}${shapePhrase}project`.replace(/\s+/g, ' ').trim()];
+  if (topScope) {
+    aboutParts[0] += ` focused on ${topScope}`;
+  } else if (cleanString(originalRequest || result?.originalRequest).trim()) {
+    aboutParts[0] += ' captured from the client request for scope verification';
+  }
+  aboutParts[0] += '.';
+
+  if (hasBudget || hasDeadline) {
+    const baseline = [];
+    if (hasBudget) baseline.push(`budget of ${budget}`);
+    if (hasDeadline) baseline.push(`target deadline of ${deadline}`);
+    aboutParts.push(`Recorded baseline includes a ${baseline.join(' and ')}.`);
+  }
+
+  const lagParts = [];
+  if (unclear.length > 0) {
+    lagParts.push(`${unclear.length} unclear requirement${unclear.length === 1 ? '' : 's'}`);
+  }
+  if (missing.length > 0) {
+    const missingLabels = formatSummaryList(missing.map((g) => g.label || g.field), 3);
+    lagParts.push(
+      `${missing.length} missing essential decision${missing.length === 1 ? '' : 's'}${
+        missingLabels ? ` (${missingLabels})` : ''
+      }`
+    );
+  }
+  if (openQuestions.length > 0) {
+    lagParts.push(`${openQuestions.length} open client question${openQuestions.length === 1 ? '' : 's'}`);
+  }
+
+  const missingParams = [];
+  if (!hasBudget) missingParams.push('budget');
+  if (!hasDeadline) missingParams.push('target deadline');
+  const dod = cleanString(overview.definitionOfDone?.value).trim();
+  if (!dod || /^to be confirmed$/i.test(dod)) missingParams.push('definition of done');
+
+  const isDegraded = Boolean((flags || result?.flags)?.degradedMode);
+
+  if (lagParts.length > 0) {
+    let lagSentence = `Currently lagging behind on ${formatSummaryList(lagParts, 3)}`;
+    if (missingParams.length > 0) {
+      lagSentence += `, with ${formatSummaryList(missingParams, 3)} still unconfirmed`;
+    }
+    lagSentence += '.';
+    aboutParts.push(lagSentence);
+  } else if (missingParams.length > 0) {
+    aboutParts.push(
+      `Core requirements are clear, though ${formatSummaryList(missingParams, 3)} still need confirmation before sign-off.`
+    );
+  } else {
+    aboutParts.push(
+      'No open gaps or unclear requirements remain; essential decisions are resolved and the brief is ready for sign-off.'
+    );
+  }
+
+  if (isDegraded) {
+    aboutParts.push('Note: generated in rules-only mode without AI verification.');
+  }
+
+  return aboutParts.join(' ');
 }
 
 /**

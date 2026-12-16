@@ -49,8 +49,8 @@ import HistoryDrawer from '../components/HistoryDrawer.jsx';
 import ProjectHeader from '../components/ProjectHeader.jsx';
 import ProjectSettingsModal from '../components/ProjectSettingsModal.jsx';
 import DeveloperFeedbackPanel from '../components/DeveloperFeedbackPanel.jsx';
-import { recomputeBriefState, buildSharePayload } from '../../../shared/briefState.js';
-import { deriveProjectSummary } from '../../../shared/projectMeta.js';
+import { buildExecutiveSummary, recomputeBriefState, buildSharePayload } from '../../../shared/briefState.js';
+import { deriveProjectSummary, PROJECT_TYPE_LABELS } from '../../../shared/projectMeta.js';
 import { exportBriefAsPdf, exportBriefAsDocx, exportBriefAsMarkdown } from '../utils/exportBrief.js';
 import { formatHistoryTime } from '../utils/historyGroups.js';
 import { INR_BUDGET_RANGES, CUSTOM_BUDGET_OPTION, formatINR } from '../utils/budget.js';
@@ -141,10 +141,18 @@ export default function WorkspacePage() {
   const [analysisStage, setAnalysisStage] = useState(null);
   const [result, setResult] = useState(null);
 
+  // Clients never create or edit briefs. Their home is the client dashboard.
+  useEffect(() => {
+    if (currentUser?.role === 'client') {
+      navigate('/dashboard', { replace: true });
+    }
+  }, [currentUser?.role, navigate]);
+
   // Interactive workspace states
   const [activeTab, setActiveTab] = useState('requirements'); // requirements | brief | questions | ledger | client
   const [statusFilter, setStatusFilter] = useState('open');
   const [showSource, setShowSource] = useState(false);
+  const [showExecutiveSummary, setShowExecutiveSummary] = useState(false);
   const [highlightedSpan, setHighlightedSpan] = useState(null); // { start, end, id }
   const [showOtherConsiderations, setShowOtherConsiderations] = useState(false);
   const [showRawMarkdown, setShowRawMarkdown] = useState(false);
@@ -196,6 +204,7 @@ export default function WorkspacePage() {
   const [followUpPreview, setFollowUpPreview] = useState(null);
   const [incomingReply, setIncomingReply] = useState(null);
   const [followUpError, setFollowUpError] = useState(null);
+  const sourceLocked = Boolean(sourceClientRequest);
   const [savingBrief, setSavingBrief] = useState(false);
   const [exportBusy, setExportBusy] = useState(null);
 
@@ -288,6 +297,7 @@ export default function WorkspacePage() {
     setVersions(record.versions || []);
     setProjectTitle(record.projectTitle || deriveProjectTitle(record.snapshot, record.userOverrides || {}));
     setProjectMeta(projectMetaFromRecord(record));
+    setSourceClientRequest(record.sourceClientRequest || null);
     setIsOwner(record.isOwner !== false);
     setAccessRole(record.accessRole || (record.isOwner === false ? 'viewer' : 'owner'));
     setWorkspaceSettings(record.workspaceSettings || {});
@@ -353,6 +363,7 @@ export default function WorkspacePage() {
       result,
       userOverrides,
       assumptionLedger,
+      sourceClientRequest,
       autosave: isAutosave,
       note: isAutosave
         ? 'Autosaved workspace'
@@ -381,6 +392,7 @@ export default function WorkspacePage() {
     setVersions(saved.versions || versions);
     if (saved.projectTitle) setProjectTitle(saved.projectTitle);
     if (saved.projectTitle || saved.projectType) setProjectMeta(projectMetaFromRecord(saved));
+    setSourceClientRequest(saved.sourceClientRequest || sourceClientRequest || null);
     setShareState({
       shareEnabled: Boolean(saved.shareEnabled),
       shareToken: saved.shareToken || null,
@@ -708,7 +720,6 @@ export default function WorkspacePage() {
       setVersions([]);
       setProjectTitle('');
       setSourceClientRequest(null);
-      setSearchParams({}, { replace: true });
       if (!sourceRequestParam) return;
       let cancelled = false;
       (async () => {
@@ -720,13 +731,27 @@ export default function WorkspacePage() {
           if (!res.ok) throw new Error(data.error || 'Could not load that project request.');
           if (cancelled) return;
           const request = data.request || {};
-          setRequestText(request.summary || '');
+          // The request is the source of truth. Build one prompt that keeps the
+          // client's summary, timeline and budget together so analysis sees the
+          // same values the intake card shows.
+          const promptParts = [request.summary || ''].map((value) => String(value).trim()).filter(Boolean);
+          if (request.timeline) promptParts.push(`Target timeline: ${request.timeline}.`);
+          if (request.budget) promptParts.push(`Budget: ${request.budget}.`);
+          const prompt = promptParts.join(' ');
+          setRequestText(prompt);
           setProjectTitle(request.projectTitle || '');
+          setQuickDomain(request.projectType || '');
+          setQuickTimeline(request.timeline || '');
+          setQuickBudget(request.budget || '');
+          setQuickIntent(request.projectTitle || '');
           setSourceClientRequest({
             id: request.id,
             projectTitle: request.projectTitle || '',
             clientName: request.clientName || 'Client',
-            projectType: request.projectType || 'general'
+            projectType: request.projectType || 'general',
+            timeline: request.timeline || '',
+            budget: request.budget || '',
+            summary: request.summary || ''
           });
         } catch (err) {
           if (!cancelled) {
@@ -755,6 +780,7 @@ export default function WorkspacePage() {
       setCurrentVersion(saved.currentVersion || 1);
       setVersions(saved.versions || []);
       if (saved.shareState) setShareState(saved.shareState);
+      if (saved.sourceClientRequest) setSourceClientRequest(saved.sourceClientRequest);
       if (saved.activeBriefId) {
         autoSaveFingerprintRef.current = fingerprintBrief(
           saved.result,
@@ -786,13 +812,14 @@ export default function WorkspacePage() {
           activeBriefId,
           currentVersion,
           versions,
-          shareState
+          shareState,
+          sourceClientRequest
         })
       );
     } catch {
       // Ignore quota/storage errors.
     }
-  }, [result, requestText, userOverrides, assumptionLedger, activeBriefId, currentVersion, versions, shareState]);
+  }, [result, requestText, userOverrides, assumptionLedger, activeBriefId, currentVersion, versions, shareState, sourceClientRequest]);
 
   // Load opt-in draft on mount if user previously opted in
   useEffect(() => {
@@ -886,7 +913,13 @@ export default function WorkspacePage() {
       } else {
         setResult(data);
         setAssumptionLedger([]);
-        setUserOverrides({});
+        // A request-derived project keeps the client's timeline and budget on
+        // the record. They are shown as the source values and are locked from
+        // editing for the lifetime of this brief.
+        const sourceOverrides = {};
+        if (sourceClientRequest?.timeline) sourceOverrides.targetDeadline = sourceClientRequest.timeline;
+        if (sourceClientRequest?.budget) sourceOverrides.budget = sourceClientRequest.budget;
+        setUserOverrides(sourceOverrides);
         setHighlightedSpan(null);
         setActiveTab('requirements');
         setStatusFilter('open');
@@ -963,9 +996,9 @@ export default function WorkspacePage() {
     setAssumptionLedger((prev) => [entry, ...prev]);
     setLiveAnnouncement(`Recorded a team decision for “${label}”.`);
 
-    if (question.fieldId === 'gen_deadline') {
+    if (!sourceLocked && question.fieldId === 'gen_deadline') {
       setUserOverrides((prev) => ({ ...prev, targetDeadline: answerValue }));
-    } else if (question.fieldId === 'gen_budget') {
+    } else if (!sourceLocked && question.fieldId === 'gen_budget') {
       setUserOverrides((prev) => ({ ...prev, budget: answerValue }));
     } else if (question.fieldId === 'gen_definition_of_done') {
       setUserOverrides((prev) => ({ ...prev, definitionOfDone: answerValue }));
@@ -1372,6 +1405,12 @@ export default function WorkspacePage() {
 
   function handleVoiceFieldUpdate({ field, label, value, reason }) {
     if (!field || !value) return;
+    if (sourceLocked && (field === 'budget' || field === 'targetDeadline')) {
+      setLiveAnnouncement(
+        'Budget and deadline come from the client request and are locked. They cannot be changed.'
+      );
+      return;
+    }
     let normalized = value;
     if (field === 'budget' && /(₹|\brs\.?\b|\binr\b|rupees?)/i.test(value)) {
       normalized = formatINR(value) || value;
@@ -1515,9 +1554,9 @@ export default function WorkspacePage() {
     };
     setAssumptionLedger((prev) => [entry, ...prev]);
 
-    if (question?.fieldId === 'gen_deadline') {
+    if (!sourceLocked && question?.fieldId === 'gen_deadline') {
       setUserOverrides((prev) => ({ ...prev, targetDeadline: response.answerText }));
-    } else if (question?.fieldId === 'gen_budget') {
+    } else if (!sourceLocked && question?.fieldId === 'gen_budget') {
       setUserOverrides((prev) => ({ ...prev, budget: response.answerText }));
     } else if (question?.fieldId === 'gen_definition_of_done') {
       setUserOverrides((prev) => ({ ...prev, definitionOfDone: response.answerText }));
@@ -1653,6 +1692,8 @@ export default function WorkspacePage() {
     );
   }
 
+  const previewMode = activeTab === 'developer' ? 'developer' : activeTab === 'client' ? 'client' : '';
+
   return (
     <div>
       <div className="sr-only" aria-live="polite">
@@ -1676,6 +1717,7 @@ export default function WorkspacePage() {
             autosaveLabel={!autoHistory ? 'Autosave off' : ({ pending: 'Saving draft…', saved: 'Draft saved automatically', error: 'Draft autosave failed' }[historyStatus] || 'Autosave on')}
             isOwner={isOwner}
             accessRole={accessRole}
+            lockProjectFields={sourceLocked}
             onOpenQuestions={() => setActiveTab('questions')}
             onShare={() => setShowShareModal(true)}
             finalizing={activeTab === 'brief'}
@@ -1686,6 +1728,17 @@ export default function WorkspacePage() {
               }
               window.open(
                 `/project/${activeBriefId}/developer`,
+                '_blank',
+                'noopener,noreferrer'
+              );
+            }}
+            onOpenClientView={() => {
+              if (!activeBriefId) {
+                setErrorMsg('Save this project before opening the client view in a new window.');
+                return;
+              }
+              window.open(
+                `/project/${activeBriefId}/client`,
                 '_blank',
                 'noopener,noreferrer'
               );
@@ -1816,6 +1869,8 @@ export default function WorkspacePage() {
                   type="button"
                   className="br-btn br-btn-sm"
                   onClick={handleLoadExample}
+                  disabled={sourceLocked}
+                  title={sourceLocked ? 'This brief is locked to the client request.' : undefined}
                 >
                   <Sparkles size={14} /> Try Example
                 </button>
@@ -1829,8 +1884,72 @@ export default function WorkspacePage() {
               </div>
 
               <div className="br-card-body">
+                {sourceLocked && (
+                  <div className="br-quick-builder" aria-label="Client request details (locked)">
+                    <div className="br-banner br-banner-blue" role="status" style={{ marginBottom: '0.85rem' }}>
+                      <Briefcase size={16} />
+                      <span>
+                        This brief is copied from the client&apos;s request and is locked. The request
+                        title, type, timeline, budget and text cannot be changed. Select
+                        <strong> Analyze Request </strong>
+                        to create your own brief from it.
+                      </span>
+                    </div>
+                    <label className="br-field-label" htmlFor="locked-request-title">Project title</label>
+                    <input
+                      id="locked-request-title"
+                      className="br-input"
+                      value={sourceClientRequest.projectTitle || 'Untitled request'}
+                      readOnly
+                      aria-readonly="true"
+                    />
+                    <div className="br-project-settings-grid" style={{ marginTop: '0.75rem' }}>
+                      <div>
+                        <label className="br-field-label" htmlFor="locked-request-type">Project type</label>
+                        <input
+                          id="locked-request-type"
+                          className="br-input"
+                          value={PROJECT_TYPE_LABELS[sourceClientRequest.projectType] || 'General Project'}
+                          readOnly
+                          aria-readonly="true"
+                        />
+                      </div>
+                      <div>
+                        <label className="br-field-label" htmlFor="locked-request-timeline">Target timeline</label>
+                        <input
+                          id="locked-request-timeline"
+                          className="br-input"
+                          value={sourceClientRequest.timeline || 'Not specified'}
+                          readOnly
+                          aria-readonly="true"
+                        />
+                      </div>
+                      <div>
+                        <label className="br-field-label" htmlFor="locked-request-budget">Budget</label>
+                        <input
+                          id="locked-request-budget"
+                          className="br-input"
+                          value={sourceClientRequest.budget || 'Not specified'}
+                          readOnly
+                          aria-readonly="true"
+                        />
+                      </div>
+                    </div>
+                    <label className="br-field-label" htmlFor="locked-request-text" style={{ display: 'block', marginTop: '0.85rem', marginBottom: '0.35rem' }}>
+                      Client request text
+                    </label>
+                    <textarea
+                      id="locked-request-text"
+                      className="br-textarea"
+                      rows={5}
+                      value={requestText}
+                      readOnly
+                      aria-readonly="true"
+                    />
+                  </div>
+                )}
                 {/* Standardized Quick Builder */}
-                <div className="br-quick-builder">
+                <div className="br-quick-builder" style={sourceLocked ? { display: 'none' } : undefined}>
                   <div className="br-quick-row">
                     <span className="br-field-label">1. Project Type (optional)</span>
                     <div className="br-chip-grid">
@@ -1943,7 +2062,7 @@ export default function WorkspacePage() {
                   </div>
                 </div>
 
-                <label htmlFor="client-request-input" className="br-field-label" style={{ display: 'block', marginTop: '0.85rem', marginBottom: '0.35rem' }}>
+                <label htmlFor="client-request-input" className="br-field-label" style={{ display: sourceLocked ? 'none' : 'block', marginTop: '0.85rem', marginBottom: '0.35rem' }}>
                   Client Request Text
                 </label>
                 <textarea
@@ -1951,6 +2070,8 @@ export default function WorkspacePage() {
                   className="br-textarea"
                   placeholder='Describe in one sentence or paste a client email…'
                   value={requestText}
+                  readOnly={sourceLocked}
+                  style={sourceLocked ? { display: 'none' } : undefined}
                   onChange={(e) => setRequestText(e.target.value)}
                 />
               </div>
@@ -1986,7 +2107,7 @@ export default function WorkspacePage() {
                 </div>
 
                 <button type="submit" className="br-btn br-btn-primary">
-                  Analyze Request
+                  {sourceLocked ? 'Analyze this request' : 'Analyze Request'}
                 </button>
               </div>
             </form>
@@ -2076,28 +2197,98 @@ export default function WorkspacePage() {
               </div>
             )}
 
-            <nav className="br-workflow" aria-label="Brief workflow">
-              {[
-                ['requirements', 'Review scope'],
-                ['questions', 'Resolve decisions'],
-                ['brief', 'Finalize brief']
-              ].map(([view, label]) => (
-                <button key={view} type="button" className="br-btn"
-                  aria-current={activeTab === view ? 'step' : undefined}
-                  onClick={() => setActiveTab(view)}>
-                  {label}{view === 'questions' && questions.length > 0 ? ` (${questions.length})` : ''}
+            <div className="br-view-switcher" aria-label="Workspace views">
+              <div className="br-view-group">
+                <span className="br-view-label">Workflow</span>
+                <nav className="br-workflow" aria-label="Brief workflow">
+                  {[
+                    ['requirements', 'Review scope'],
+                    ['questions', 'Resolve decisions'],
+                    ['brief', 'Finalize brief']
+                  ].map(([view, label]) => (
+                    <button key={view} type="button"
+                      className={`br-btn br-btn-sm ${activeTab === view ? 'br-btn-primary' : ''}`}
+                      aria-current={activeTab === view ? 'step' : undefined}
+                      onClick={() => setActiveTab(view)}>
+                      {label}{view === 'questions' && questions.length > 0 ? ` (${questions.length})` : ''}
+                    </button>
+                  ))}
+                </nav>
+              </div>
+
+              <div className="br-view-group">
+                <span className="br-view-label">Role preview</span>
+                <div className="br-role-switch" role="group" aria-label="Preview this project as another role">
+                  <button
+                    type="button"
+                    className={`br-role-switch-btn ${activeTab === 'developer' ? 'is-active' : ''}`}
+                    aria-pressed={activeTab === 'developer'}
+                    onClick={() => setActiveTab('developer')}
+                  >
+                    <Code2 size={15} />
+                    <span>
+                      <strong>Developer view</strong>
+                      <small>Scope, handover notes, and feedback</small>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`br-role-switch-btn ${activeTab === 'client' ? 'is-active' : ''}`}
+                    aria-pressed={activeTab === 'client'}
+                    onClick={() => setActiveTab('client')}
+                  >
+                    <Eye size={15} />
+                    <span>
+                      <strong>Client view</strong>
+                      <small>Read-only shared status preview</small>
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="br-view-group br-view-group-records">
+                <span className="br-view-label">Records</span>
+                <div className="br-filter-options" style={{ margin: 0 }}>
+                  <button
+                    type="button"
+                    className={`br-btn br-btn-sm ${activeTab === 'ledger' ? 'br-btn-primary' : ''}`}
+                    aria-current={activeTab === 'ledger' ? 'step' : undefined}
+                    onClick={() => setActiveTab('ledger')}
+                  >
+                    <History size={14} /> Decision history
+                  </button>
+                  {isOwner && (
+                    <button
+                      type="button"
+                      className={`br-btn br-btn-sm ${activeTab === 'feedback' ? 'br-btn-primary' : ''}`}
+                      aria-current={activeTab === 'feedback' ? 'step' : undefined}
+                      onClick={() => setActiveTab('feedback')}
+                    >
+                      <MessageSquareMore size={14} /> Developer feedback
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {previewMode && (
+              <div className={`br-role-preview-banner is-${previewMode}`} role="status">
+                {previewMode === 'developer' ? <Code2 size={18} /> : <Eye size={18} />}
+                <div>
+                  <strong>
+                    {previewMode === 'developer' ? 'Developer view preview' : 'Client view preview'}
+                  </strong>
+                  <span>
+                    {previewMode === 'developer'
+                      ? 'This is how a shared developer understands the project. It is a preview for you; responsibilities and decisions stay owner-controlled.'
+                      : 'This is exactly what a client sees on the shared link. It is read-only and never edits confirmed scope.'}
+                  </span>
+                </div>
+                <button type="button" className="br-btn br-btn-sm" onClick={() => setActiveTab('requirements')}>
+                  Return to owner workspace
                 </button>
-              ))}
-              <select className="br-input br-workspace-views" aria-label="Other workspace views"
-                value={['ledger', 'developer', 'feedback', 'client'].includes(activeTab) ? activeTab : ''}
-                onChange={(event) => { if (event.target.value) setActiveTab(event.target.value); }}>
-                <option value="" disabled>Other views</option>
-                <option value="ledger">Decision history</option>
-                <option value="developer">Developer view</option>
-                {isOwner && <option value="feedback">Developer feedback</option>}
-                <option value="client">Client preview</option>
-              </select>
-            </nav>
+              </div>
+            )}
 
             <div className="br-review-tools">
               <p role="status">
@@ -2110,6 +2301,10 @@ export default function WorkspacePage() {
                 aria-controls="br-original-message" onClick={() => setShowSource((visible) => !visible)}>
                 {showSource ? 'Hide original message' : 'Show original message'}
               </button>
+              <button type="button" className="br-btn br-btn-sm" aria-expanded={showExecutiveSummary}
+                aria-controls="br-executive-summary" onClick={() => setShowExecutiveSummary((visible) => !visible)}>
+                {showExecutiveSummary ? 'Hide executive summary' : 'Show executive summary'}
+              </button>
               {isOwner && <details className="br-voice-tools">
                 <summary>Voice tools</summary>
                 <VoiceWalkthroughBar live={live} questions={questions} authToken={authToken}
@@ -2117,6 +2312,29 @@ export default function WorkspacePage() {
                   onAnnounce={setLiveAnnouncement} />
               </details>}
             </div>
+
+            {showExecutiveSummary && (
+              <section id="br-executive-summary" className="br-card" style={{ marginBottom: '1rem' }} aria-label="Executive summary">
+                <div className="br-card-header">
+                  <strong>Executive summary</strong>
+                  <span className="br-badge br-badge-mono">
+                    {confirmedItems.length} confirmed · {unclearItems.length + unresolvedMissing.length} open
+                  </span>
+                </div>
+                <div className="br-card-body">
+                  <p style={{ margin: 0, lineHeight: 1.55 }}>
+                    {buildExecutiveSummary({
+                      result,
+                      live,
+                      userOverrides,
+                      assumptionLedger,
+                      projectTitle: currentProjectTitle,
+                      questions
+                    })}
+                  </p>
+                </div>
+              </section>
+            )}
 
             <div className={`br-workspace ${showSource ? 'has-source' : 'without-source'}`}>
               <aside id="br-original-message" className="br-card br-pane-left" hidden={!showSource}
@@ -2216,9 +2434,11 @@ export default function WorkspacePage() {
                       briefId={activeBriefId}
                       authToken={authToken}
                       isOwner={false}
-                      allowSuggestions
-                      allowVoice={workspaceSettings.allowVoiceFeedback !== false}
-                      title="Request a change"
+                      allowSuggestions={accessRole === 'client' || workspaceSettings.allowDeveloperSuggestions !== false}
+                      allowQuestion={accessRole === 'client'}
+                      canReply={accessRole === 'developer'}
+                      allowVoice={accessRole === 'developer' && workspaceSettings.allowVoiceFeedback !== false}
+                      title={accessRole === 'client' ? 'Questions and change requests' : 'Developer feedback'}
                       tag="CLIENT REVIEW"
                       submitLabel="Send change request"
                       note="Your request goes to the developer for review. It never edits the brief or changes confirmed scope."
@@ -2648,7 +2868,7 @@ export default function WorkspacePage() {
                               <h3 style={{ margin: 0, fontSize: '1.08rem' }}>
                                 {deriveProjectTitle(result, userOverrides)}
                               </h3>
-                              {isOwner && (
+                              {isOwner && !sourceLocked && (
                                 <button
                                   type="button"
                                   className="br-btn br-btn-sm"
@@ -2672,7 +2892,7 @@ export default function WorkspacePage() {
                                 <div style={{ fontWeight: 700, fontSize: '0.88rem', marginTop: '0.15rem' }}>
                                   {userOverrides.targetDeadline || result.brief.overview.targetDeadline.value}
                                 </div>
-                                {isOwner && (
+                                {isOwner && !sourceLocked && (
                                   <button
                                     type="button"
                                     className="br-btn br-btn-sm"
@@ -2700,7 +2920,7 @@ export default function WorkspacePage() {
                                 <div style={{ fontWeight: 700, fontSize: '0.88rem', marginTop: '0.15rem' }}>
                                   {userOverrides.budget || result.brief.overview.budget.value}
                                 </div>
-                                {isOwner && (
+                                {isOwner && !sourceLocked && (
                                   <button
                                     type="button"
                                     className="br-btn br-btn-sm"
@@ -3124,7 +3344,14 @@ export default function WorkspacePage() {
                         authToken={authToken}
                         isOwner={isOwner}
                         allowSuggestions={!isOwner || workspaceSettings.allowDeveloperSuggestions !== false}
+                        allowQuestion
+                        allowNote
+                        allowChangeRequest={false}
+                        canReply
+                        replyLabel="Reply as developer"
                         allowVoice={isOwner || workspaceSettings.allowVoiceFeedback !== false}
+                        title="Client questions and developer notes"
+                        tag="PROJECT THREAD"
                       />
                       <button
                         type="button"
@@ -3142,6 +3369,22 @@ export default function WorkspacePage() {
                       >
                         <Code2 size={14} /> Open Developer View in New Window
                       </button>
+                      <button
+                        type="button"
+                        className="br-btn br-btn-sm"
+                        style={{ marginTop: '0.6rem', marginLeft: '0.4rem' }}
+                        onClick={() => {
+                          if (!activeBriefId) return;
+                          window.open(
+                            `/project/${activeBriefId}/client`,
+                            '_blank',
+                            'noopener,noreferrer'
+                          );
+                        }}
+                        disabled={!activeBriefId}
+                      >
+                        <Eye size={14} /> Open Client View in New Window
+                      </button>
                     </div>
                   </div>
                 )}
@@ -3153,8 +3396,15 @@ export default function WorkspacePage() {
                       briefId={activeBriefId}
                       authToken={authToken}
                       isOwner
-                      allowSuggestions={false}
+                      allowSuggestions
+                      allowQuestion
+                      allowNote
+                      allowChangeRequest={false}
+                      canReply
+                      replyLabel="Reply as developer"
                       allowVoice={false}
+                      title="Client questions and developer notes"
+                      tag="PROJECT THREAD"
                     />
                     <div className="br-card" style={{ marginTop: '0.75rem' }}>
                       <div className="br-card-header">
@@ -3292,8 +3542,17 @@ export default function WorkspacePage() {
           }}
           saving={projectMetaBusy}
           error={projectMetaError}
+          sourceLocked={sourceLocked}
           onClose={() => setShowProjectSettings(false)}
           onSave={handleSaveProjectMeta}
+          onPreviewRole={(role) => {
+            setShowProjectSettings(false);
+            if (role === 'client' && activeBriefId) {
+              window.open(`/project/${activeBriefId}/client`, '_blank', 'noopener,noreferrer');
+              return;
+            }
+            setActiveTab(role === 'client' ? 'client' : 'developer');
+          }}
         />
 
         <FollowUpRecheckModal

@@ -9,11 +9,12 @@ import {
   ListChecks,
   Lock,
   Settings,
-  UserCheck
+  UserCheck,
+  Eye
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import DeveloperFeedbackPanel from '../components/DeveloperFeedbackPanel.jsx';
-import { recomputeBriefState } from '../../../shared/briefState.js';
+import { buildExecutiveSummary, recomputeBriefState } from '../../../shared/briefState.js';
 import { deriveProjectSummary } from '../../../shared/projectMeta.js';
 
 const EMPTY = {
@@ -28,6 +29,7 @@ export default function DeveloperViewPage() {
   const [record, setRecord] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [showExecutiveSummary, setShowExecutiveSummary] = useState(false);
 
   useEffect(() => {
     if (!authToken || !id) return undefined;
@@ -105,11 +107,16 @@ export default function DeveloperViewPage() {
     ? result.recommendedConsiderations
     : [];
   const suggestions = Array.isArray(result.suggestions) ? result.suggestions : [];
-  const backTo = record.isOwner ? `/workspace?brief=${encodeURIComponent(record._id)}` : '/briefs';
+  const isClientAccount = currentUser?.role === 'client';
+  const backTo = record.isOwner && !isClientAccount
+    ? `/workspace?brief=${encodeURIComponent(record._id)}`
+    : isClientAccount
+      ? '/dashboard'
+      : '/briefs';
 
   return (
     <div className="br-dev-page">
-      <div className="br-card" style={{ marginBottom: '1rem' }}>
+      <div className="br-card br-dev-head">
         <div className="br-card-header-row">
           <div>
             <span className="br-mono-tag">DEVELOPER VIEW</span>
@@ -130,17 +137,63 @@ export default function DeveloperViewPage() {
             </div>
           </div>
           <div className="br-hero-ctas">
+            <button
+              type="button"
+              className="br-btn br-btn-sm"
+              aria-expanded={showExecutiveSummary}
+              aria-controls="br-dev-executive-summary"
+              onClick={() => setShowExecutiveSummary((visible) => !visible)}
+            >
+              {showExecutiveSummary ? 'Hide executive summary' : 'Show executive summary'}
+            </button>
             <Link to={backTo} className="br-btn br-btn-sm">
-              <ArrowLeft size={14} /> {record.isOwner ? 'Open workspace' : 'Back to projects'}
+              <ArrowLeft size={14} /> {record.isOwner && !isClientAccount ? 'Open workspace' : isClientAccount ? 'Back to dashboard' : 'Back to projects'}
+            </Link>
+            <Link
+              to={`/project/${encodeURIComponent(record._id)}/client`}
+              target="_blank"
+              rel="noreferrer"
+              className="br-btn br-btn-sm br-btn-share"
+            >
+              <Eye size={14} /> Client view
             </Link>
           </div>
         </div>
         <p className="br-muted-note" style={{ marginBottom: 0 }}>
-          {record.isOwner
-            ? 'Preview what a shared developer sees. Feedback you receive appears below.'
-            : `Shared with you by the project owner as a ${record.accessRole || 'viewer'}.`}
+          {isClientAccount
+            ? 'Read-only developer view. You can review the scope and conversation, but only the project owner can edit or reply.'
+            : record.isOwner
+              ? 'Preview what a shared developer sees. Feedback you receive appears below.'
+              : `Shared with you by the project owner as a ${record.accessRole || 'viewer'}.`}
         </p>
       </div>
+
+      {showExecutiveSummary && (
+        <section
+          id="br-dev-executive-summary"
+          className="br-card"
+          style={{ marginBottom: '1rem' }}
+          aria-label="Executive summary"
+        >
+          <div className="br-card-header">
+            <strong>Executive summary</strong>
+            <span className="br-badge br-badge-mono">
+              {live.counts?.confirmed ?? 0} confirmed · {(live.counts?.missing ?? 0) + (live.counts?.unclear ?? 0)} open
+            </span>
+          </div>
+          <div className="br-card-body">
+            <p style={{ margin: 0, lineHeight: 1.55 }}>
+              {buildExecutiveSummary({
+                result,
+                live,
+                userOverrides: record.userOverrides || {},
+                assumptionLedger: record.assumptionLedger || [],
+                projectTitle: record.projectTitle || ''
+              })}
+            </p>
+          </div>
+        </section>
+      )}
 
       <div className="br-dev-grid">
         <div>
@@ -295,7 +348,24 @@ export default function DeveloperViewPage() {
             authToken={authToken}
             isOwner={record.isOwner === true}
             allowSuggestions={allowSuggestions}
+            allowQuestion
+            allowNote={currentUser?.role !== 'client'}
+            allowChangeRequest={currentUser?.role === 'client'}
+            canReply
+            replyLabel={currentUser?.role === 'client' ? 'Reply as client' : 'Reply as developer'}
+            replyPlaceholder={
+              currentUser?.role === 'client'
+                ? 'Answer the developer or ask a follow-up question.'
+                : 'Answer the client or ask a scope question.'
+            }
             allowVoice={allowVoice}
+            readOnly={isClientAccount}
+            title={
+              isClientAccount
+                ? 'Project conversation'
+                : 'Client questions and feedback'
+            }
+            tag="DEVELOPER VIEW"
           />
           {!record.isOwner && currentUser && (
             <p className="br-muted-note" style={{ marginTop: '0.75rem' }}>

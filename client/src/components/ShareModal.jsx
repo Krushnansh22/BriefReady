@@ -308,10 +308,10 @@ export default function ShareModal({
               )}
 
               <div className="br-review-invite">
-                <strong>Private client review</strong>
+                <strong>Private project review</strong>
                 <p className="br-muted-note">
-                  Grant access below to a registered client account, then send them this link.
-                  Clients can answer questions and approve a named version after signing in.
+                  Grant access below to a registered developer or client account, then send them this
+                  link. Either role can answer questions in the project thread after signing in.
                 </p>
                 <input className="br-input" readOnly aria-label="Private client review link"
                   value={`${window.location.origin}/review/${encodeURIComponent(briefId)}`}
@@ -375,7 +375,7 @@ export default function ShareModal({
                   <input
                     className="br-input"
                     type="email"
-                    placeholder="developer@studio.com"
+                    placeholder="developer@studio.com or client@example.com"
                     value={grantEmail}
                     onChange={(event) => setGrantEmail(event.target.value)}
                     aria-label="Grant access by email"

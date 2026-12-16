@@ -143,7 +143,7 @@ Every candidate passes through sequential demote-only gates:
 
 ### 4.5 Authentication & Optional MongoDB Persistence (`server/auth.js`, `server/db.js`, `server/models.js`)
 - **Zero-config fallback:** If `MONGODB_URI` is empty or `NODE_ENV === 'test'`, `server/db.js` falls back to an in-memory store (`memoryUsers`, `memoryBriefs`). A configured but unreachable database fails startup instead of silently losing data. `GET /api/health` reports `storageMode` (`mongodb` | `memory_fallback`) and `persistence` (`mongodb_opt_in` | `memory_opt_in`).
-- **Auth (`server/auth.js`):** Password hashing with `bcryptjs`, 7-day JWTs signed with `JWT_SECRET`. Registration validates a real name and standard email and accepts an optional `developer` or `client` role (`developer` default); login can enforce that role and returns `403` on a mismatch. `optionalAuth` attaches a signed-in user to public share requests without blocking anonymous visitors. `requireAccountRole('developer')` protects analysis and every brief mutation, while `requireAccountRole('client')` protects posting a project request. Production startup fails without `JWT_SECRET`; development generates a random per-process secret, so sessions do not survive restarts unless you set one. Outside production, `connectDatabase` seeds the demo developer and demo client accounts (`demo@briefready.app` / `demo1234` and `client@briefready.app` / `client1234`) for one-click tester sign-in.
+- **Auth (`server/auth.js`):** Password hashing with `bcryptjs`, 7-day JWTs signed with `JWT_SECRET`. Registration validates a real name and standard email and accepts an optional `developer` or `client` role (`developer` default); login can enforce that role and returns `403` on a mismatch. `optionalAuth` attaches a signed-in user to public share requests without blocking anonymous visitors. `requireAccountRole('developer')` protects analysis, provider settings, and brief-scope writes, while `requireAccountRole('client')` protects posting a project request. Ownership is checked separately, so a client can own a project and manage its sharing. Production startup fails without `JWT_SECRET`; development generates a random per-process secret, so sessions do not survive restarts unless you set one. Outside production, `connectDatabase` seeds the demo developer and demo client accounts (`demo@briefready.app` / `demo1234` and `client@briefready.app` / `client1234`) for one-click tester sign-in.
 - **Mongoose Models (`server/models.js`):**
   - `UserModel`: `name`, `email` (unique, lowercase), `passwordHash`, `role` (`developer` by default, `client`, plus legacy `user` | `admin`).
   - `BriefRecordModel`: user-scoped (`userId` indexed) project record (`projectTitle`, `rawPrompt`, `projectType`, `projectStatus`, `tags`, `archived`, `versionLabel`, `domains`, `targetDeadline`, `budget`, `definitionOfDone`, `workspaceSettings`, `counts`, `confirmedSummary`, `questions`, `assumptionLedger`, `versions`, share state, `sharedWith` access list, `developerFeedback`).
@@ -162,19 +162,20 @@ Every candidate passes through sequential demote-only gates:
 | `POST` | `/api/settings/test-provider` | JWT | Validates a user-supplied Gemini or Groq key/model. |
 | `POST` | `/api/settings/test-gemini` | JWT | Legacy Gemini-only key validation. |
 | `GET` | `/api/briefs` | JWT | Lists up to 50 owned or shared project summaries; supports `q`, `type`, `status`, `shared`, `sort`, `limit`. |
-| `POST` | `/api/briefs` | JWT (developer) | Saves a versioned project for `req.user.id` (v1). |
+| `POST` | `/api/briefs` | JWT | Saves a versioned project for `req.user.id` (v1). Developers may save analysed scope; clients create a client-owned project with a synthesized client snapshot. |
 | `GET` | `/api/briefs/:id` | JWT | Restores a full snapshot and versions for the owner or a `sharedWith` account. |
-| `PUT` | `/api/briefs/:id` | JWT (developer) | Appends a revision (owner only); `autosave: true` refreshes the live draft in place. |
-| `PATCH` | `/api/briefs/:id/meta` | JWT (developer) | Updates project details, parameters, or workspace preferences (owner only). |
+| `PUT` | `/api/briefs/:id` | JWT (developer) | Appends a revision (developer owner only); `autosave: true` refreshes the live draft in place. |
+| `PATCH` | `/api/briefs/:id/meta` | JWT | Updates project details, parameters, or workspace preferences (owner of either role). |
 | `GET`, `POST` | `/api/briefs/:id/access` | JWT | Lists or grants shared access by registered email (owner only). |
 | `DELETE` | `/api/briefs/:id/access/:targetUserId` | JWT | Revokes a user's shared access (owner only). |
-| `GET`, `POST` | `/api/briefs/:id/feedback` | JWT | Lists feedback or adds a text/voice suggestion (owner or shared). Shared clients use this as the separate *Request a change* form; it never edits the brief. |
-| `PATCH` | `/api/briefs/:id/feedback/:feedbackId` | JWT | Acknowledges, resolves, or reopens feedback (owner only). |
+| `GET`, `POST` | `/api/briefs/:id/feedback` | JWT | Lists feedback or adds a note, question, or change request (owner or shared, either role). A change request never edits the brief. |
+| `PATCH` | `/api/briefs/:id/feedback/:feedbackId` | JWT | Acknowledges, resolves, or reopens feedback (project owner of either role). |
+| `POST` | `/api/briefs/:id/feedback/:feedbackId/replies` | JWT | Either role answers a thread; developers answer clients and clients answer developers (owner or shared). |
 | `POST` | `/api/briefs/:id/versions` | JWT | Snapshots the current state as a named current revision. |
 | `PATCH` | `/api/briefs/:id/versions/:version` | JWT | Renames, annotates, pins, or unpins a revision. |
 | `DELETE` | `/api/briefs/:id/versions/:version` | JWT | Deletes a guarded non-current revision (`400` for the current one). |
 | `POST` | `/api/briefs/:id/versions/:version/restore` | JWT | Restores a revision as a new current revision. |
-| `POST` | `/api/briefs/:id/share` | JWT (developer) | Creates or revokes a sanitized public share link. |
+| `POST` | `/api/briefs/:id/share` | JWT | Creates or revokes a sanitized public share link (owner of either role). |
 | `GET` | `/api/share/:token` | No | Public, rate-limited, sanitized client view; records signed-in viewers; `404` when revoked. |
 | `POST` | `/api/share/:token/responses` | No | Clients submit answers to open questions; stored as pending; sanitized `clientResponses` returned. |
 | `PATCH` | `/api/briefs/:id/responses/:responseId` | JWT (developer) | Owner applies or dismisses a pending client reply. |
@@ -184,14 +185,15 @@ Every candidate passes through sequential demote-only gates:
 | `POST` | `/api/client-requests` | JWT (client) | Posts a lightweight project request; developers receive `403`. |
 | `POST` | `/api/client-requests/:id/start` | JWT (developer) | Starts the caller's own brief from a request; idempotently increments the public active-developer count. |
 | `DELETE` | `/api/client-requests/:id` | JWT (client) | Owning client removes their request. |
-| `DELETE` | `/api/briefs/:id` | JWT (developer) | Deletes a brief owned by `req.user.id` (`404` if not found/not owner). |
+| `DELETE` | `/api/briefs/:id` | JWT | Deletes a brief owned by `req.user.id` (owner of either role; `404` if not found/not owner). |
 
 ### 4.7 Frontend (`client/src/App.jsx` and `client/src/pages/`)
 
 - **Public pages:** Home, sample brief, Client Requests, Documentation, How It Works, account pages, and the read-only public share view.
-- **Client requests:** `/requests` shows a public board of lightweight project requests. Clients post title, summary, optional type/budget/timeline and can delete their own; developers browse the board and then build the verified scope in the workspace. The board never exposes client emails or user IDs.
+- **Client requests:** `/requests` shows a public board of lightweight project requests. Clients post title, summary, optional type/budget/timeline and can delete their own; developers browse the board and then build the verified scope in the workspace. **Work on this** copies the client's fields into a locked intake view — title, type, timeline, budget and request text cannot be edited, and the developer can only analyze the request. The board never exposes client emails or user IDs.
 - **Workspace:** Review scope, Resolve decisions, and Finalize brief organize the workflow. The source pane highlights quotes in the original message or a saved reply. Analysis streams stage updates from the server. Client accounts see a project-request landing card instead of the analysis form.
-- **Private review:** Directly invited clients sign in at `/review/:id` to answer questions and approve the latest eligible named revision. Owners compare the proposed scope changes before applying a reply. Approval records identify the exact version, client, and time. Client review is read-only beyond those actions: inline editing of scope, title, deadline, budget, and definition of done is hidden, and a separate *Request a change* form files feedback that the developer must review.
+- **Private review:** Directly invited clients sign in at `/review/:id` to answer questions and approve the latest eligible named revision. Owners compare the proposed scope changes before applying a reply. Approval records identify the exact version, client, and time. Client review is read-only for scope: inline editing of scope, title, deadline, budget, and definition of done is hidden, and a separate *Request a change* form files feedback that the developer must review.
+- **Role-separated dashboards and cross-role windows:** Clients land on `/dashboard` to view owned projects, shared reviews, developer questions they can answer inline, and their requests. Developers keep `/workspace` and `/briefs`. Cross-role views open in separate read-only windows: `/project/:id/developer` and `/project/:id/client`, so neither login inherits the other's identity.
 - **Public client answering:** `/share/:token` lets any client answer open questions inline with an optional name. Answers appear in the workspace as pending *Client replies*; the owner verifies and applies them (ledger-backed `user_confirmed`) or dismisses them. Answers never promote items to `Confirmed` on their own.
 - **Reports:** PDF and editable DOCX share a formal outline covering the executive summary, parameters, scope, deliverables, open decisions, and decision history. Markdown is also available.
 - **Accessibility and storage:** Native dialogs and keyboard settings tabs support review without a mouse. Temporary session failures offer a retry. Custom API keys are remembered across reloads only when the user opts in.
@@ -247,23 +249,10 @@ Every candidate passes through sequential demote-only gates:
 │   ├── reasonCodes.js               # Status, category, domain, shape, delivery, reason enums
 │   └── lexicons.js                  # Negation, condition, optionality, quantifier, vague lexicons
 ├── tests/
-│   ├── api.test.js                  # Health, example, validation, degraded E2E, injection, non-project
-│   ├── auth_briefs.test.js          # Register/login/me JWT + user-scoped brief CRUD
-│   ├── auth_ui.test.js              # Protected route redirects
-│   ├── budget.test.js               # INR presets, custom amounts, formatting
-│   ├── camrd_icqp.test.js           # Exclusions, delegation, 8-question cap, ordering, TBC brief
-│   ├── egrv.test.js                 # L0/L1/L2/L3 invariants & demote-only rule table
-│   ├── history.test.js              # Autosaved drafts, summaries, resume state
-│   ├── projects_versions.test.js    # Metadata, filters, revisions, voice timeout timers
-│   ├── access_feedback_roles.test.js # Roles, shared access, feedback, share-view recording
-│   ├── client_responses.test.js     # Public client answers, sanitization, owner apply/dismiss
-│   ├── client_review.test.js        # Private review, scoped replies/approvals, stale rejection
-│   ├── client_requests.test.js      # Client-only posting, sanitized board, developer-only briefs
-│   ├── client_requests_ui.test.js   # Board stays quiet on a failed first load
-│   ├── degraded_reason.test.js      # Provider failures map to abstracted user-facing reasons
-│   ├── groq_provider.test.js        # Groq routing, defaults, and fallback
-│   ├── report_export.test.js        # PDF/DOCX/Markdown parity from one report model
-│   └── voice_version_share.test.js  # Voice intent, diffs, sharing, re-checks
+│   ├── pipeline.test.js             # Verification, gaps/questions, API E2E, providers, exports
+│   ├── auth_projects.test.js        # Accounts/roles, projects, revisions, sharing and access
+│   ├── client_collaboration.test.js # Client requests, frozen sources, answers, review, feedback
+│   └── ui.test.js                   # Protected routes, request board, voice intents, diffs, budgets
 ├── docs/
 │   ├── API.md
 │   ├── ARCHITECTURE.md
@@ -281,27 +270,77 @@ Every candidate passes through sequential demote-only gates:
 
 ---
 
-## 6. Environment Variables & Commands
+## 6. Environment Variables, Setup & Commands
 
-### Key Environment Variables (`.env.example`)
-- `PORT=3001` (Express API port; Vite uses `3000`)
-- `NODE_ENV=development`
-- `PRIMARY_PROVIDER=gemini` (`gemini` | `openai`)
-- `GEMINI_API_KEY`, `GEMINI_MODEL` (code fallback `gemini-3.5-flash-lite`; `.env.example` sets `gemini-3.5-flash-lite`)
-- `OPENAI_API_KEY`, `OPENAI_MODEL` (fallback `gpt-4o-mini`)
-- `MAX_REQUEST_CHARS=25000`, `RATE_LIMIT_WINDOW_MS=60000`, `RATE_LIMIT_MAX_REQUESTS=30`, `PROVIDER_TIMEOUT_MS=25000`
-- `MONGODB_URI`, `MONGODB_DB_NAME=briefready` (optional; falls back to in-memory store if empty/unreachable)
-- `JWT_SECRET` (used in `server/auth.js`; defaults to dev secret if unset—**must be set in production**)
+### Prerequisites
+- Node.js 18 or newer (Node 20+ recommended).
+- npm 9 or newer.
+- Optional: a Gemini, Groq or OpenAI API key.
+- Optional: a MongoDB Atlas connection string.
+
+### Local setup
+```bash
+git clone https://github.com/atharvrahate296/BriefReady.git
+cd BriefReady
+npm install
+cp .env.example .env
+```
+
+On Windows PowerShell, use `Copy-Item .env.example .env`.
+
+### Environment Variables (`.env.example`)
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `PORT` | `3001` | Express port. `API_PORT` overrides it. |
+| `API_PORT` | `PORT` or `3001` | Explicit API port. |
+| `VITE_PORT` | `3000` | Vite UI port; must differ from the API port. |
+| `NODE_ENV` | — | Environment label. |
+| `JWT_SECRET` | Random in development | Session signing secret; must be stable in production. |
+| `PRIMARY_PROVIDER` | `gemini` | `gemini` or `groq`; other configured providers become fallbacks. |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | — / `gemini-3.5-flash-lite` | Enables the Gemini adapter. |
+| `GROQ_API_KEY`, `GROQ_MODEL` | — / `llama-3.3-70b-versatile` | Enables the Groq adapter. |
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | — / `gpt-4o-mini` | Enables the OpenAI adapter. |
+| `MONGODB_URI`, `MONGODB_DB_NAME` | — / `briefready` | MongoDB Atlas connection; empty uses the in-memory store outside production. |
+| `MAX_REQUEST_CHARS` | `25000` | Maximum accepted request length. |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Rate-limit window. |
+| `RATE_LIMIT_MAX_REQUESTS` | `30` | Analyses allowed per IP per window. |
+| `PROVIDER_TIMEOUT_MS` | `25000` | Timeout for one provider call. |
+
+At least one provider key enables AI-verified mode. With no key, the app runs in deterministic rules-only mode and never marks an item as confirmed. `JWT_SECRET` is enforced in production, and a configured but unreachable MongoDB instance stops startup instead of silently losing data.
 
 ### Scripts (`package.json`)
-- `npm run dev` — Runs API (`node server/index.js`) and Vite (`:3000`) concurrently.
-- `npm run dev:server` / `npm run dev:client` — Run backend or frontend individually.
-- `npm run build` — Builds React SPA into `client/dist`.
-- `npm start` — Starts Express production server (serves API + `client/dist`).
-- `npm test` — Runs `vitest run`.
+- `npm run dev` — Runs the API and Vite development server together.
+- `npm run dev:server` / `npm run dev:client` — Run the backend or frontend individually.
+- `npm run build` — Builds the React SPA into `client/dist`.
+- `npm start` — Starts Express and serves the API plus the built UI.
+- `npm test` — Runs the Vitest suite once.
+- `npm run test:watch` — Runs tests in watch mode.
+
+### Local URLs
+- Web UI: `http://localhost:3000` (or `VITE_PORT`).
+- API: `http://localhost:3001` (or `API_PORT` / `PORT`).
+- Health check: `http://localhost:<API_PORT>/api/health`.
+
+### Production build
+```bash
+npm run build
+npm start
+```
+
+Open `http://localhost:<PORT>`. Express serves the API and the single-page app from one process.
+
+### Deployment on Vercel
+1. Import the repository at `vercel.com/new`.
+2. Keep the root directory at the repository root.
+3. Set `NODE_ENV=production`, `JWT_SECRET`, `MONGODB_URI`, `MONGODB_DB_NAME` and a provider key.
+4. Deploy, then check both `/api/health` and `/`.
+5. Keep the Output Directory unset; `vercel.json` is the source of truth.
+
+MongoDB is required in production. Do not add secrets with a `VITE_` prefix because those values are exposed to the browser.
 
 ### Current Test Status
-The latest verification passed all 83 tests across 17 files, including role-restricted brief creation, client project requests, active-developer counting, client change requests, friendly degraded-mode messaging, access grants, private replies, stale approval rejection, streamed analysis, session recovery, and report export generation.
+The latest verification passed all 20 tests across four files, covering the analysis pipeline, accounts and projects, client collaboration and role boundaries, and the main client-side helpers.
+
 
 
 ---
@@ -311,9 +350,9 @@ The latest verification passed all 83 tests across 17 files, including role-rest
 ### Completed
 - JWT authentication, MongoDB/in-memory persistence, saved briefs, and frontend auth routes are implemented and documented across `README.md`, `docs/API.md`, `docs/ARCHITECTURE.md`, and this file.
 - Project management and per-project version control (metadata, filters, named/pinned/restored revisions) are implemented alongside voice guidance, sharing, versioning, and exports.
-- Developer-first role boundaries are enforced server-side: clients answer questions and post lightweight project requests, while only developers run analysis or create and edit briefs.
+- Role boundaries are enforced server-side: clients answer questions and post lightweight project requests, and developers run analysis and edit brief scope. Ownership is separate from role, so a client can own, share, and delete a project without gaining scope-edit rights.
 - The public `/requests` board and `ClientRequestModel` let clients describe what they want built without exposing emails or user IDs to developers. Developers start their own brief with **Work on this**, and each card shows an aggregate active-developer count.
-- Client review is enforced read-only in both UI and API: clients answer dedicated questions, approve a version, and file separate change requests; all inline scope/parameter editing and brief mutations remain developer-only.
+- Client review is enforced read-only for scope: clients answer dedicated questions, approve a version, file separate change requests, and reply in developer threads; inline scope/parameter editing and brief-scope mutations remain developer-only.
 - Provider failures are abstracted for users: raw HTTP bodies and API-key fragments never appear in the workspace, and unknown API paths return JSON `404`.
 - The semantic action palette is restored (yellow primary, green save, blue share, coral feedback) while keeping the latest layout and components.
 - `JWT_SECRET` is documented in `.env.example` and enforced in production.

@@ -14,7 +14,8 @@ import {
   CircleDashed,
   UserCheck,
   Clock,
-  Code2
+  Code2,
+  Eye
 } from 'lucide-react';
 
 function statusTone(status = 'draft') {
@@ -52,6 +53,7 @@ export default function ProjectHeader({
   finalizing = false,
   isOwner = true,
   accessRole = 'owner',
+  lockProjectFields = false,
   onOpenQuestions,
   onShare,
   onSave,
@@ -61,6 +63,7 @@ export default function ProjectHeader({
   onExport,
   onOpenSettings,
   onOpenDeveloperView,
+  onOpenClientView,
   onNewRequest
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -86,7 +89,7 @@ export default function ProjectHeader({
         </div>
         <div className="br-project-title-row">
           <h1 className="br-project-title">{projectTitle}</h1>
-          {isOwner && (
+          {isOwner && !lockProjectFields && (
             <button
               type="button"
               className="br-btn br-btn-sm br-icon-btn"
@@ -158,6 +161,9 @@ export default function ProjectHeader({
               <div className="br-action-menu" role="menu">
                 <button type="button" role="menuitem" onClick={() => run(onOpenDeveloperView)}>
                   <Code2 size={14} /> Open developer view
+                </button>
+                <button type="button" role="menuitem" onClick={() => run(onOpenClientView)}>
+                  <Eye size={14} /> Open client view in new window
                 </button>
                 {isOwner && (
                   <button type="button" role="menuitem" onClick={() => run(onFollowUp)}>

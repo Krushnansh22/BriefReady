@@ -118,25 +118,49 @@ export default function VoiceWalkthroughBar({
     language: 'en-US'
   });
 
+  const listeningNow = isListening || voiceState === 'listening';
+  const transcribing = fallbackBusy;
+  const processing = voiceState === 'processing' && !transcribing;
+  const voiceStatus = transcribing
+    ? { key: 'transcribing', label: 'Transcribing recording' }
+    : processing
+      ? { key: 'processing', label: 'Processing update' }
+      : fallbackRecording
+        ? { key: 'recording', label: 'Recording note' }
+        : listeningNow
+          ? { key: 'listening', label: 'Listening live' }
+          : voiceState === 'error'
+            ? { key: 'error', label: 'Microphone issue' }
+            : voiceState === 'no-speech'
+              ? { key: 'idle', label: 'Ready for a command' }
+              : { key: 'idle', label: 'Ready' };
+
   const launcher = sttSupported ? (
     <button
       type="button"
-      className={`br-btn br-btn-sm ${isListening ? 'br-btn-primary' : ''}`}
-      onClick={() => (isListening ? stopListening() : startListening())}
-      aria-pressed={isListening}
+      className={`br-btn br-btn-sm br-voice-launcher ${listeningNow ? 'br-btn-primary is-listening' : ''}`}
+      onClick={() => (listeningNow ? stopListening() : startListening())}
+      aria-pressed={listeningNow}
+      disabled={processing || transcribing}
     >
-      {isListening ? <Radio size={14} /> : <Mic size={14} />}
-      {isListening ? 'Listening…' : 'Talk'}
+      {listeningNow ? <Radio size={14} /> : <Mic size={14} />}
+      {transcribing
+        ? 'Transcribing…'
+        : processing
+          ? 'Processing…'
+          : listeningNow
+            ? 'Stop listening'
+            : 'Talk to BriefReady'}
     </button>
   ) : fallbackSupported ? (
     <button
       type="button"
-      className={`br-btn br-btn-sm ${fallbackRecording ? 'br-btn-primary' : ''}`}
+      className={`br-btn br-btn-sm br-voice-launcher ${fallbackRecording ? 'br-btn-primary is-listening' : ''}`}
       onClick={() => (fallbackRecording ? stopFallbackRecording() : startFallbackRecording())}
       disabled={fallbackBusy}
     >
-      <Mic size={14} />
-      {fallbackBusy ? 'Transcribing…' : fallbackRecording ? 'Stop & send' : 'Record note'}
+      {fallbackRecording ? <Radio size={14} /> : <Mic size={14} />}
+      {fallbackBusy ? 'Transcribing…' : fallbackRecording ? 'Stop & send note' : 'Record a voice note'}
     </button>
   ) : (
     <span className="br-badge br-badge-unclear">
@@ -145,12 +169,15 @@ export default function VoiceWalkthroughBar({
   );
 
   return (
-    <section className="br-voice-bar" aria-label="Voice walkthrough">
+    <section className={`br-voice-bar br-voice-${voiceStatus.key}`} aria-label="Voice walkthrough">
       <div className="br-voice-head">
         <div className="br-voice-title">
           <Sparkles size={15} />
           <strong>Voice Walkthrough</strong>
-          <span className="br-badge br-badge-mono">Hands-free</span>
+          <span className={`br-voice-state is-${voiceStatus.key}`} role="status" aria-live="polite">
+            <span className="br-voice-dot" aria-hidden="true" />
+            {voiceStatus.label}
+          </span>
         </div>
         <div className="br-voice-controls">
           {sttSupported && (
@@ -170,7 +197,7 @@ export default function VoiceWalkthroughBar({
           {launcher}
           <button
             type="button"
-            className="br-btn br-btn-sm"
+            className={`br-btn br-btn-sm br-voice-read ${isSpeaking ? 'br-btn-primary' : ''}`}
             onClick={toggleMuted}
             aria-pressed={muted}
             title={muted ? 'Unmute read-aloud' : 'Mute read-aloud'}
@@ -187,8 +214,11 @@ export default function VoiceWalkthroughBar({
       </div>
 
       <div className="br-voice-chips">
-        {voiceState === 'processing' && (
-          <span className="br-badge br-badge-unclear">Updating the brief…</span>
+        {(processing || transcribing) && (
+          <span className="br-voice-state is-processing" role="status" aria-live="polite">
+            <span className="br-voice-dot" aria-hidden="true" />
+            {transcribing ? 'Transcribing recording…' : 'Updating the brief…'}
+          </span>
         )}
         <button
           type="button"
@@ -223,7 +253,7 @@ export default function VoiceWalkthroughBar({
         )}
       </div>
 
-      {(isListening || transcript || interimTranscript) && (
+      {(listeningNow || transcript || interimTranscript) && (
         <div className="br-voice-transcript" role="status" aria-live="polite">
           <span className="br-mono-tag">HEARD</span>
           {transcript && <span>{transcript}</span>}

@@ -8,7 +8,7 @@
  * identical across formats.
  */
 
-import { recomputeBriefState } from '../../../shared/briefState.js';
+import { buildExecutiveSummary, recomputeBriefState } from '../../../shared/briefState.js';
 import {
   PROJECT_TYPE_LABELS,
   deriveProjectTitle,
@@ -145,30 +145,26 @@ function makeOverviewParagraphs(data) {
   paragraphs.push(
     `The request is classified as ${addArticle(
       data.projectTypeLabel.toLowerCase()
-    )} project covering ${data.domainsLabel}. The shape of the work is ${addArticle(
+    )} project covering ${data.domainsLabel}. The work is ${addArticle(
       data.projectShapeLabel.toLowerCase()
-    )}, and the delivery model is described as ${data.deliveryModelLabel.toLowerCase()}. ${data.modeSentence}`
+    )} with ${addArticle(data.deliveryModelLabel.toLowerCase())} delivery model. ${data.modeSentence}`
   );
 
   paragraphs.push(
-    `The target deadline is recorded as ${data.targetDeadline}. ${
+    `The target deadline is recorded as ${data.targetDeadline}, and the budget as ${data.budget}. ${
       data.deadlineDecided
-        ? 'The team confirmed this date, so it should be read as an agreed project parameter rather than a client preference.'
-        : 'This date was taken directly from the client request and has not been re-confirmed by the team.'
-    }`
-  );
-
-  paragraphs.push(
-    `The budget is recorded as ${data.budget}. ${
+        ? 'The team confirmed the deadline.'
+        : 'The deadline came from the client request and has not been re-confirmed by the team.'
+    } ${
       data.budgetDecided
-        ? 'The team confirmed this value, so it forms part of the agreed commercial baseline.'
-        : 'This value came from the client request and should be validated before any estimate is committed.'
+        ? 'The budget is part of the agreed commercial baseline.'
+        : 'The budget should be validated before any estimate is committed.'
     }`
   );
 
   if (data.definitionOfDone && data.definitionOfDone !== 'To be confirmed') {
     paragraphs.push(
-      `The project will be considered complete when the following definition of done is met: ${sentence(
+      `The project will be complete when ${sentence(
         data.definitionOfDone
       )} ${
         data.definitionOfDoneDecided
@@ -184,9 +180,9 @@ function makeOverviewParagraphs(data) {
 
   if (data.responsibilities.length > 0) {
     paragraphs.push(
-      `Delivery responsibilities currently include ${joinWithAnd(
+      `Delivery responsibilities include ${joinWithAnd(
         data.responsibilities
-      )}. These should be confirmed at kickoff so that content, access, testing, deployment, and handover ownership are unambiguous.`
+      )}. These should be confirmed at kickoff so ownership is unambiguous.`
     );
   } else {
     paragraphs.push(
@@ -210,24 +206,24 @@ function makeScopeParagraphs(data) {
     );
   } else {
     data.confirmed.forEach((item, index) => {
-      const quote = item.quote ? ` The client's original wording was: "${item.quote}".` : '';
+      const quote = item.quote ? ` Client evidence: "${item.quote}".` : '';
       requirements.push(
-        `Confirmed requirement ${index + 1}. The client stated the following as a confirmed requirement: "${item.text}".${quote}`
+        `Confirmed requirement ${index + 1}: ${sentence(item.text)}${quote}`
       );
     });
   }
 
   if (data.exclusions.length === 0) {
     exclusions.push(
-      'No explicit exclusions were stated by the client. Because the out-of-scope boundary is not yet defined, it should be confirmed before the estimate and delivery plan are finalised.'
+      'No explicit exclusions were stated by the client. The out-of-scope boundary should be confirmed before the estimate and delivery plan are finalised.'
     );
   } else {
     data.exclusions.forEach((item, index) => {
-      const quote = item.quote ? ` The client's original wording was: "${item.quote}".` : '';
+      const quote = item.quote ? ` Client evidence: "${item.quote}".` : '';
       exclusions.push(
-        `Exclusion ${index + 1}. The following item is explicitly out of scope: ${sentence(
+        `Exclusion ${index + 1}: ${sentence(
           capitalize(item.text)
-        )}${quote} It should not be planned or estimated as part of this engagement.`
+        )} It should not be planned or estimated as part of this engagement.${quote}`
       );
     });
   }
@@ -246,23 +242,23 @@ function makeDeliverableParagraphs(data) {
     confirmed.push('No deliverables have been confirmed yet.');
   } else {
     data.checklist.confirmed.forEach((item, index) => {
-      const quote = item.quote ? ` This is supported by the client's wording: "${item.quote}".` : '';
+      const quote = item.quote ? ` Client evidence: "${item.quote}".` : '';
       confirmed.push(
-        `Deliverable ${index + 1}. ${sentence(capitalize(item.text))}${quote}`
+        `Deliverable ${index + 1}: ${sentence(capitalize(item.text))}${quote}`
       );
     });
   }
 
   if (data.checklist.pending.length === 0) {
     pending.push(
-      'No deliverable clarifications are currently pending. The confirmed list above can be used as the baseline for planning and estimation.'
+      'No deliverable clarifications are currently pending. The confirmed list above is the baseline for planning and estimation.'
     );
   } else {
     data.checklist.pending.forEach((item, index) => {
       pending.push(
-        `Pending item ${index + 1}. ${sentence(
+        `Pending item ${index + 1}: ${sentence(
           capitalize(item.text)
-        )} This item has not been confirmed and should be clarified before it is included in the committed scope.`
+        )} Confirm this before including it in committed scope.`
       );
     });
   }
@@ -286,13 +282,13 @@ function makeTechnicalParagraphs(data) {
     return paragraphs;
   }
 
-  data.considerations.forEach((item) => {
+  data.considerations.slice(0, 6).forEach((item) => {
     paragraphs.push(
-      `${sentence(item.label)} ${sentence(item.why)} This consideration should be reviewed during technical planning because it can affect scope, effort, or delivery risk.`
+      `${sentence(item.label)} ${sentence(item.why)} Review this during technical planning because it can affect scope, effort, or delivery risk.`
     );
   });
 
-  data.suggestions.forEach((item) => {
+  data.suggestions.slice(0, 6).forEach((item) => {
     paragraphs.push(
       `Suggested clarification: ${sentence(item.title)} ${sentence(item.question)} ${sentence(
         item.why
@@ -315,12 +311,12 @@ function makeDecisionParagraphs(data) {
     return paragraphs;
   }
 
-  data.ledger.forEach((entry, index) => {
+  data.ledger.slice(0, 12).forEach((entry, index) => {
     const time = entry.timestamp ? ` on ${formatDate(entry.timestamp)}` : '';
     paragraphs.push(
-      `Team decision ${index + 1}. The team recorded a decision${time} for ${sentence(
+      `Team decision ${index + 1}${time}: ${sentence(
         capitalize(entry.field)
-      )} The agreed value is: ${sentence(capitalize(entry.value))} The stated reason was: ${sentence(
+      )} The agreed value is ${sentence(capitalize(entry.value))} Reason: ${sentence(
         capitalize(entry.reason)
       )}`.trim()
     );
@@ -341,25 +337,27 @@ function makeQuestionParagraphs(data) {
   const missing = [];
   const questions = [];
 
-  data.unclear.forEach((item, index) => {
+  data.unclear.slice(0, 8).forEach((item, index) => {
     unclear.push(
-      `Unclear item ${index + 1}. The requirement "${sentence(
+      `Unclear item ${index + 1}: "${sentence(
         capitalize(item.text)
-      )}" could not be verified. ${sentence(
-        item.reason
-      )} The wording should be clarified before it becomes part of the committed scope.`
+      )}" could not be verified. ${sentence(item.reason)}`
     );
   });
+  if (data.unclear.length > 8) {
+    unclear.push(`Plus ${data.unclear.length - 8} more unclear item(s) in the workspace.`);
+  }
 
-  data.missing.forEach((item, index) => {
+  data.missing.slice(0, 8).forEach((item, index) => {
     missing.push(
-      `Missing decision ${index + 1}. ${capitalize(
+      `Missing decision ${index + 1}: ${capitalize(
         item.label
-      )} has not been confirmed. ${sentence(
-        item.why
-      )} This decision should be closed before the project plan is finalised.`
+      )} has not been confirmed. ${sentence(item.why)}`
     );
   });
+  if (data.missing.length > 8) {
+    missing.push(`Plus ${data.missing.length - 8} more missing decision(s) in the workspace.`);
+  }
 
   if (data.unclear.length === 0 && data.missing.length === 0) {
     unclear.push(
@@ -369,15 +367,18 @@ function makeQuestionParagraphs(data) {
 
   if (data.questions.length > 0) {
     questions.push(
-      'The following questions are ranked by how urgently they block a reliable brief. Each question includes the reason it matters so the client can answer with the right level of detail.'
+      'These questions are ranked by how urgently they block a reliable brief.'
     );
-    data.questions.forEach((question, index) => {
+    data.questions.slice(0, 8).forEach((question, index) => {
       questions.push(
-        `Question ${index + 1} (${question.band || 'Unranked'}). ${sentence(
+        `Question ${index + 1} (${question.band || 'Unranked'}): ${sentence(
           question.question
-        )} This matters because ${sentence(question.why).toLowerCase()}`
+        )} ${sentence(`Why it matters: ${question.why}`)}`
       );
     });
+    if (data.questions.length > 8) {
+      questions.push(`Plus ${data.questions.length - 8} more ranked question(s) in the workspace.`);
+    }
   } else {
     questions.push(
       'No prioritised client questions are currently available. Any unresolved items above should still be clarified before work begins.'
@@ -428,10 +429,19 @@ export function buildReportData(result, userOverrides = {}, ledger = [], meta = 
     ? 'The brief was prepared using rules-only verification, so every confirmed fact comes directly from the client wording and no model inference was used.'
     : 'The brief was prepared using AI-assisted verification, where every confirmed fact is checked against the client wording and team decisions are labelled separately.';
   const questionsSource = Array.isArray(meta.questions) ? meta.questions : live.questions;
+  const executiveSummary = buildExecutiveSummary({
+    result,
+    live,
+    userOverrides,
+    assumptionLedger: ledger,
+    projectTitle: title,
+    questions: questionsSource
+  });
 
   const data = {
     title,
     reportTitle,
+    executiveSummary,
     clientName,
     preparedBy: clean(meta.preparedBy),
     overview,
@@ -521,6 +531,22 @@ export function buildReportData(result, userOverrides = {}, ledger = [], meta = 
     counts: live.counts
   };
 
+  data.cover = {
+    title,
+    reportTitle,
+    clientName,
+    preparedBy: data.preparedBy,
+    versionLabel,
+    generatedLabel: data.generatedLabel,
+    projectTypeLabel: data.projectTypeLabel,
+    domainsLabel,
+    targetDeadline,
+    budget,
+    definitionOfDone,
+    mode,
+    statusLine: `${Number(data.counts.confirmed || 0)} confirmed · ${Number(data.counts.unclear || 0)} unclear · ${Number(data.counts.missing || 0)} missing · ${Number(data.counts.questions || 0)} open questions`
+  };
+
   const scope = makeScopeParagraphs(data);
   const deliverables = makeDeliverableParagraphs(data);
   const gaps = makeQuestionParagraphs(data);
@@ -529,7 +555,10 @@ export function buildReportData(result, userOverrides = {}, ledger = [], meta = 
     {
       id: 'overview',
       title: 'Project Overview',
-      blocks: [{ paragraphs: makeOverviewParagraphs(data) }]
+      blocks: [
+        { heading: 'Executive Summary', paragraphs: [executiveSummary] },
+        { paragraphs: makeOverviewParagraphs(data) }
+      ]
     },
     {
       id: 'scope',
@@ -618,15 +647,26 @@ export function safeReportFilename(title) {
  */
 export function reportToMarkdown(data) {
   const lines = [];
+  const cover = data.cover || {};
   lines.push(`# ${data.reportTitle}`);
   lines.push('');
   lines.push('**BriefReady**');
   lines.push('');
+  lines.push('## Project details');
+  lines.push('');
   lines.push(`- **Project:** ${data.title}`);
   lines.push(`- **Client:** ${data.clientName}`);
+  if (data.preparedBy) lines.push(`- **Prepared by:** ${data.preparedBy}`);
+  lines.push(`- **Project type:** ${data.projectTypeLabel}`);
+  lines.push(`- **Domains:** ${data.domainsLabel}`);
   lines.push(`- **Version:** ${data.versionLabel}`);
   lines.push(`- **Prepared:** ${data.generatedLabel}`);
+  lines.push(`- **Target deadline:** ${data.targetDeadline}`);
+  lines.push(`- **Budget:** ${data.budget}`);
   lines.push(`- **Verification:** ${data.mode}`);
+  if (cover.statusLine) lines.push(`- **Status:** ${cover.statusLine}`);
+  lines.push('');
+  lines.push('---');
   lines.push('');
 
   data.sections.forEach((section, index) => {

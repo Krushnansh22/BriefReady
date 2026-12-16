@@ -10,7 +10,7 @@ export default function RegisterPage() {
   const { register, currentUser } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const redirectTo = location.state?.from || '/workspace';
+  const redirectTo = location.state?.from || null;
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -37,8 +37,8 @@ export default function RegisterPage() {
     }
     setSubmitting(true);
     try {
-      await register({ name: name.trim(), email: email.trim().toLowerCase(), password, role });
-      navigate(redirectTo, { replace: true });
+      const user = await register({ name: name.trim(), email: email.trim().toLowerCase(), password, role });
+      navigate(redirectTo || (user.role === 'client' ? '/dashboard' : '/workspace'), { replace: true });
     } catch (err) {
       setError(err.message || 'Registration failed.');
     } finally {
@@ -71,8 +71,12 @@ export default function RegisterPage() {
               <span className="br-badge br-badge-confirmed">SIGNED IN</span>
               <h2>Signed in as {currentUser.name}</h2>
               <p><code>{currentUser.email}</code></p>
-              <Link to="/workspace" className="br-btn br-btn-primary">
-                Open Workspace <ArrowRight size={15} />
+              <Link
+                to={currentUser.role === 'client' ? '/dashboard' : '/workspace'}
+                className="br-btn br-btn-primary"
+              >
+                {currentUser.role === 'client' ? 'Open Dashboard' : 'Open Workspace'}{' '}
+                <ArrowRight size={15} />
               </Link>
             </div>
           ) : (
@@ -175,7 +179,7 @@ export default function RegisterPage() {
               </button>
 
               <p className="br-auth-switch">
-                Already have an account? <Link to="/signin" state={{ from: redirectTo }}>Sign in</Link>
+                Already have an account? <Link to="/signin" state={{ from: redirectTo || undefined }}>Sign in</Link>
               </p>
             </form>
           )}

@@ -164,6 +164,39 @@ export async function seedDemoAccounts() {
   return { developer, client };
 }
 
+function normalizeOwnerRole(value) {
+  return ['client', 'developer', 'user', 'admin'].includes(value) ? value : 'developer';
+}
+
+// Shared content moderation for both account roles. Every user-authored string
+// is stripped of control characters and invisible formatting before storage.
+function moderateText(value) {
+  return String(value || '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E]/g, ' ')
+    .trim();
+}
+
+/**
+ * Freeze the public client request that a developer started from. These values
+ * are the client's own words, so they are copied verbatim and never edited.
+ */
+function normalizeSourceClientRequest(value) {
+  if (!value || typeof value !== 'object') return null;
+  const pick = (key, max) => String(value[key] || '').trim().slice(0, max);
+  const id = pick('id', 120);
+  const projectTitle = pick('projectTitle', 120);
+  if (!id && !projectTitle) return null;
+  return {
+    id,
+    projectTitle,
+    clientName: pick('clientName', 80) || 'Client',
+    projectType: normalizeProjectType(value.projectType || 'general'),
+    timeline: pick('timeline', 120),
+    budget: pick('budget', 120),
+    summary: String(value.summary || '').slice(0, 2000)
+  };
+}
+
 function buildRecordPayload(payload = {}) {
   const projectType = normalizeProjectType(
     payload.projectType ||
@@ -181,7 +214,8 @@ function buildRecordPayload(payload = {}) {
 
   return {
     publicId: String(payload.publicId || '').trim(),
-    projectTitle: String(payload.projectTitle || 'Untitled Project Brief').slice(0, 200),
+    ownerRole: normalizeOwnerRole(payload.ownerRole),
+    projectTitle: moderateText(payload.projectTitle || 'Untitled Project Brief').slice(0, 200),
     projectType,
     projectStatus,
     tags: normalizeTags(payload.tags),
@@ -220,6 +254,7 @@ function buildRecordPayload(payload = {}) {
         ? payload.userOverrides
         : {},
     snapshot: payload.snapshot && typeof payload.snapshot === 'object' ? payload.snapshot : null,
+    sourceClientRequest: normalizeSourceClientRequest(payload.sourceClientRequest),
     currentVersion: Number(payload.currentVersion || 1),
     versions: Array.isArray(payload.versions) ? payload.versions.slice(-40) : []
   };
@@ -270,6 +305,7 @@ function briefWithAccess(brief, userId) {
   const access = isOwner ? null : sharedEntryFor(brief, userId);
   const view = {
     ...brief,
+    ownerRole: normalizeOwnerRole(brief.ownerRole),
     isOwner,
     accessRole: isOwner ? 'owner' : access?.role || 'viewer'
   };
@@ -433,7 +469,15 @@ function applyRestoredVersion(record, target, { label = '', note = '' } = {}) {
   const snapshot = versionSnapshotOf(target);
   if (!snapshot) return null;
 
-  const userOverrides = target.userOverrides || {};
+  const userOverrides = { ...(target.userOverrides || {}) };
+  if (record.sourceClientRequest) {
+    if (record.sourceClientRequest.timeline) {
+      userOverrides.targetDeadline = record.sourceClientRequest.timeline;
+    }
+    if (record.sourceClientRequest.budget) {
+      userOverrides.budget = record.sourceClientRequest.budget;
+    }
+  }
   const assumptionLedger = Array.isArray(target.assumptionLedger) ? target.assumptionLedger : [];
   const state = recomputeBriefState({ result: snapshot, userOverrides, assumptionLedger });
   const restored = buildVersionRecord({
@@ -517,6 +561,17 @@ export async function updateBriefMeta(userId, briefId, patch = {}) {
     try {
       const existing = await BriefRecordModel.findOne({ _id: briefId, userId }).lean();
       if (!existing) return null;
+      // A project started from a public client request is a frozen copy:
+      // title, type, timeline and budget keep the client's values.
+      if (existing.sourceClientRequest) {
+        delete clean.projectTitle;
+        delete clean.projectType;
+        delete clean.targetDeadline;
+        delete clean.budget;
+        overrideFields.splice(0, overrideFields.length, ...['definitionOfDone'].filter(
+          (field) => clean[field] !== undefined
+        ));
+      }
       const explicitStatus =
         typeof patch.projectStatus === 'string'
           ? patch.projectStatus
@@ -552,6 +607,15 @@ export async function updateBriefMeta(userId, briefId, patch = {}) {
     (b) => b._id === briefId && String(b.userId) === String(userId)
   );
   if (!found) return null;
+  if (found.sourceClientRequest) {
+    delete clean.projectTitle;
+    delete clean.projectType;
+    delete clean.targetDeadline;
+    delete clean.budget;
+    overrideFields.splice(0, overrideFields.length, ...['definitionOfDone'].filter(
+      (field) => clean[field] !== undefined
+    ));
+  }
   Object.assign(found, clean);
   if (overrideFields.length > 0) {
     found.userOverrides = { ...(found.userOverrides || {}) };
@@ -858,6 +922,7 @@ function summarizeBriefForHistory(brief) {
   }));
   return {
     _id: brief._id,
+    ownerRole: normalizeOwnerRole(brief.ownerRole),
     publicId: projectPublicId(brief),
     projectTitle: brief.projectTitle || 'Untitled Project Brief',
     projectType: meta.projectType,
@@ -926,7 +991,7 @@ export async function listBriefRecordsByUser(userId, filters = {}) {
       .sort(sortSpec)
       .limit(limit)
       .select(
-        'userId publicId projectTitle projectType projectStatus tags archived versionLabel rawPrompt domains targetDeadline budget definitionOfDone counts currentVersion shareEnabled sharedWith developerFeedback workspaceSettings createdAt updatedAt'
+        'userId ownerRole publicId projectTitle projectType projectStatus tags archived versionLabel rawPrompt domains targetDeadline budget definitionOfDone counts currentVersion shareEnabled sharedWith developerFeedback workspaceSettings createdAt updatedAt'
       )
       .lean();
     return docs.map((brief) => {
@@ -1112,9 +1177,23 @@ function feedbackEntry(author, payload = {}) {
     authorRole: author.role || 'developer',
     targetSection: String(payload.targetSection || 'general').slice(0, 80),
     targetItemId: String(payload.targetItemId || '').slice(0, 120),
-    comment: String(payload.comment || '').trim().slice(0, 2000),
+    comment: moderateText(payload.comment).slice(0, 2000),
     source: payload.source === 'voice' ? 'voice' : 'text',
+    kind: ['question', 'change_request'].includes(payload.kind) ? payload.kind : 'note',
     status: 'open',
+    replies: [],
+    createdAt: new Date().toISOString()
+  };
+}
+
+function feedbackReplyEntry(author, payload = {}) {
+  return {
+    id: `fr_${crypto.randomUUID().slice(0, 12)}`,
+    authorId: String(author.id || author._id),
+    authorName: String(author.name || 'Developer').slice(0, 80),
+    authorRole: author.role || 'developer',
+    comment: moderateText(payload.comment).slice(0, 2000),
+    source: payload.source === 'voice' ? 'voice' : 'text',
     createdAt: new Date().toISOString()
   };
 }
@@ -1142,6 +1221,42 @@ export async function addDeveloperFeedback(readerId, briefId, author, payload = 
   if (!found) return null;
   if (!Array.isArray(found.developerFeedback)) found.developerFeedback = [];
   found.developerFeedback.push(entry);
+  found.updatedAt = new Date().toISOString();
+  return found;
+}
+
+export async function addDeveloperFeedbackReply(readerId, briefId, feedbackId, author, payload = {}) {
+  const brief = await getBriefRecord(readerId, briefId);
+  if (!brief) return null;
+  const reply = feedbackReplyEntry(author, payload);
+  if (!reply.comment) return { error: 'Reply cannot be empty.' };
+
+  if (mongoConnected) {
+    try {
+      return await BriefRecordModel.findOneAndUpdate(
+        {
+          _id: briefId,
+          'developerFeedback.id': feedbackId,
+          $or: [{ userId: readerId }, { 'sharedWith.userId': readerId }]
+        },
+        { $push: { 'developerFeedback.$.replies': reply } },
+        { new: true }
+      ).lean();
+    } catch {
+      return null;
+    }
+  }
+  const found = memoryBriefs.find(
+    (b) => b._id === briefId &&
+      (String(b.userId) === String(readerId) || Boolean(sharedEntryFor(b, readerId)))
+  );
+  if (!found) return null;
+  const entry = (Array.isArray(found.developerFeedback) ? found.developerFeedback : []).find(
+    (item) => item.id === feedbackId
+  );
+  if (!entry) return null;
+  if (!Array.isArray(entry.replies)) entry.replies = [];
+  entry.replies.push(reply);
   found.updatedAt = new Date().toISOString();
   return found;
 }
@@ -1390,8 +1505,8 @@ export async function createClientRequest(user, payload = {}) {
     userId: user.id,
     clientName: String(user.name || 'Client').slice(0, 80),
     clientEmail: String(user.email || '').toLowerCase(),
-    projectTitle: String(payload.projectTitle || '').trim().slice(0, 120),
-    summary: String(payload.summary || '').trim().slice(0, 2000),
+    projectTitle: moderateText(payload.projectTitle).slice(0, 120),
+    summary: moderateText(payload.summary).slice(0, 2000),
     projectType: payload.projectType || 'general',
     budget: String(payload.budget || '').trim().slice(0, 120),
     timeline: String(payload.timeline || '').trim().slice(0, 120),

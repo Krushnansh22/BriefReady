@@ -47,7 +47,7 @@ export default function SignInPage() {
   const { login, currentUser } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const redirectTo = location.state?.from || '/workspace';
+  const redirectTo = location.state?.from || null;
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -66,8 +66,8 @@ export default function SignInPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await login({ email: account.email, password: account.password });
-      navigate(redirectTo, { replace: true });
+      const user = await login({ email: account.email, password: account.password });
+      navigate(redirectTo || (user.role === 'client' ? '/dashboard' : '/workspace'), { replace: true });
     } catch (err) {
       fillDemoCredentials(account);
       setError(
@@ -88,8 +88,8 @@ export default function SignInPage() {
     }
     setSubmitting(true);
     try {
-      await login({ email: email.trim().toLowerCase(), password, ...(role ? { role } : {}) });
-      navigate(redirectTo, { replace: true });
+      const user = await login({ email: email.trim().toLowerCase(), password, ...(role ? { role } : {}) });
+      navigate(redirectTo || (user.role === 'client' ? '/dashboard' : '/workspace'), { replace: true });
     } catch (err) {
       setError(err.message || 'Could not sign in.');
     } finally {
@@ -123,11 +123,14 @@ export default function SignInPage() {
               <h2>Welcome, {currentUser.name}</h2>
               <p><code>{currentUser.email}</code></p>
               <div className="br-hero-ctas">
-                <Link to="/workspace" className="br-btn br-btn-primary">
-                  Workspace <ArrowRight size={15} />
+                <Link
+                  to={currentUser.role === 'client' ? '/dashboard' : '/workspace'}
+                  className="br-btn br-btn-primary"
+                >
+                  {currentUser.role === 'client' ? 'Dashboard' : 'Workspace'} <ArrowRight size={15} />
                 </Link>
                 <Link to="/briefs" className="br-btn">
-                  Projects
+                  {currentUser.role === 'client' ? 'Shared Reviews' : 'Projects'}
                 </Link>
               </div>
             </div>

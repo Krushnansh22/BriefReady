@@ -7,7 +7,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 
 export default function ClientReviewPage() {
   const { id } = useParams();
-  const { authToken } = useAuth();
+  const { authToken, currentUser } = useAuth();
   const endpoint = `/api/briefs/${encodeURIComponent(id)}/client-review`;
   const [review, setReview] = useState(null);
   const [answers, setAnswers] = useState({});
@@ -77,11 +77,28 @@ export default function ClientReviewPage() {
   const { version, isOwner, questions, approvals, replies } = review;
   const approved = approvals.some((entry) => entry.signature === version?.signature);
   const workspace = `/workspace?brief=${encodeURIComponent(id)}`;
+  const isClientAccount = currentUser?.role === 'client';
+  const developerHref = `/project/${encodeURIComponent(id)}/developer`;
 
   return (
     <main className="br-page br-page-airy">
-      <h1>{review.projectTitle} · Client review</h1>
-      {isOwner && <Link to={workspace} className="br-btn">Open owner workspace</Link>}
+      <div className="br-card-header-row">
+        <div>
+          <span className="br-mono-tag">CLIENT WORKSPACE</span>
+          <h1>{review.projectTitle} · Client workspace</h1>
+        </div>
+        <div className="br-hero-ctas">
+          <Link to={developerHref} target="_blank" rel="noreferrer" className="br-btn br-btn-sm">
+            Open developer view
+          </Link>
+          {isOwner && !isClientAccount && (
+            <Link to={workspace} className="br-btn br-btn-sm">Open owner workspace</Link>
+          )}
+          <Link to={isClientAccount ? '/dashboard' : '/briefs'} className="br-btn br-btn-sm">
+            Back to projects
+          </Link>
+        </div>
+      </div>
       {error && <p className="br-banner br-banner-error" role="alert">{error}</p>}
       {message && <p className="br-banner br-banner-green" role="status">{message}</p>}
 
@@ -110,21 +127,31 @@ export default function ClientReviewPage() {
         </details>
       </section>
 
-      {!isOwner && (
-        <section className="br-review-section">
-          <DeveloperFeedbackPanel
-            briefId={id}
-            authToken={authToken}
-            isOwner={false}
-            allowSuggestions
-            allowVoice={false}
-            title="Request a change"
-            tag="CLIENT REVIEW"
-            submitLabel="Send change request"
-            note="Your request goes to the developer for review. It never edits the brief or changes confirmed scope."
-          />
-        </section>
-      )}
+      <section className="br-review-section">
+        <DeveloperFeedbackPanel
+          briefId={id}
+          authToken={authToken}
+          isOwner={isOwner}
+          allowSuggestions={isClientAccount ? true : !isOwner}
+          allowQuestion={isClientAccount ? true : !isOwner}
+          canReply
+          replyLabel={isClientAccount ? 'Reply as client' : 'Reply as developer'}
+          replyPlaceholder={
+            isClientAccount
+              ? 'Answer the developer or ask a follow-up question.'
+              : 'Answer the client or respond to the request.'
+          }
+          allowVoice={false}
+          title={isClientAccount ? 'Questions and feedback with the developer' : 'Client questions and feedback'}
+          tag="CLIENT & DEVELOPER THREAD"
+          submitLabel="Send question"
+          note={
+            isClientAccount
+              ? 'Developer questions appear here. Answer in the thread; the project owner resolves the thread once scope is agreed.'
+              : 'Client questions and change requests appear here. Reply in the thread, then resolve when the scope is agreed.'
+          }
+        />
+      </section>
 
       <section className="br-card br-card-body br-review-section">
         <h2>Scope approval</h2>

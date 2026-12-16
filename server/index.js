@@ -38,6 +38,7 @@ import {
   revokeBriefAccess,
   recordShareAccess,
   addDeveloperFeedback,
+  addDeveloperFeedbackReply,
   updateDeveloperFeedbackStatus,
   addClientResponseByShareToken,
   updateClientResponseStatus,
@@ -60,6 +61,7 @@ import {
   validateShareToggle,
   validateVoiceTranscribe,
   validateDeveloperFeedbackCreate,
+  validateDeveloperFeedbackReply,
   validateDeveloperFeedbackStatus,
   validateAccessGrant,
   validateClientResponsesSubmit,
@@ -128,6 +130,51 @@ function providerConfigFromHeaders(req) {
   };
 }
 
+// Client-owned projects start from what the client already told us. They carry
+// a minimal snapshot so the owner can share, preview, and review right away;
+// developers can then add detailed scope through the normal workspace flow.
+function clientProjectResult(body = {}) {
+  const domainByType = {
+    website: 'web',
+    mobile_app: 'mobile',
+    ui_ux_design: 'design',
+    api_backend: 'api',
+    ai_ml: 'ai',
+    general: 'general'
+  };
+  const projectType = domainByType[body.projectType] ? body.projectType : 'general';
+  const domain = domainByType[projectType];
+  return {
+    originalRequest: String(body.rawPrompt || '').slice(0, 25000),
+    analysisId: `client_${crypto.randomUUID().slice(0, 12)}`,
+    requestHash: '',
+    mode: 'client_authored',
+    provider: 'client',
+    isProjectRequest: true,
+    context: { domains: [domain], projectShape: 'new_build', deliveryModel: 'unknown' },
+    flags: { degradedMode: false, isLowSignal: false, coversEssentials: false },
+    items: [],
+    conflicts: [],
+    missingEssentials: [],
+    recommendedConsiderations: [],
+    suggestions: [],
+    questions: [],
+    brief: {
+      overview: {
+        domains: [domain],
+        targetDeadline: { value: body.targetDeadline || 'To be confirmed' },
+        budget: { value: body.budget || 'To be confirmed' },
+        definitionOfDone: { value: body.definitionOfDone || 'To be confirmed' },
+        responsibilities: []
+      }
+    },
+    deliverablesChecklist: { confirmed: [], provisional: [] },
+    markdown: '',
+    stageTimings: {},
+    followUps: []
+  };
+}
+
 // Public status uses selected evidence quotes. The full intake stays private.
 function savedSharePreview(brief) {
   const { originalRequest, ...share } = buildSharePayload({
@@ -155,13 +202,23 @@ function briefSnapshotTooLarge(body) {
 
 function persistablePayload(body, baseVersion = null) {
   const result = body.result || null;
-  const userOverrides = body.userOverrides || {};
+  const sourceClientRequest = baseVersion?.sourceClientRequest || body.sourceClientRequest || null;
+  // A brief started from a public client request is a frozen copy. The client's
+  // title, type, timeline and budget win over anything the browser sends.
+  const sourceLocked = Boolean(sourceClientRequest);
+  const userOverrides = { ...(body.userOverrides || {}) };
+  if (sourceLocked) {
+    if (sourceClientRequest.timeline) userOverrides.targetDeadline = sourceClientRequest.timeline;
+    if (sourceClientRequest.budget) userOverrides.budget = sourceClientRequest.budget;
+  }
   const assumptionLedger = Array.isArray(body.assumptionLedger) ? body.assumptionLedger : [];
   const requestedTitle = String(body.projectTitle || '').trim();
   const projectTitle = (
-    requestedTitle && requestedTitle !== 'Untitled Project Brief'
-      ? requestedTitle
-      : deriveProjectTitle(result, userOverrides)
+    sourceLocked && sourceClientRequest.projectTitle
+      ? sourceClientRequest.projectTitle
+      : requestedTitle && requestedTitle !== 'Untitled Project Brief'
+        ? requestedTitle
+        : deriveProjectTitle(result, userOverrides)
   ).slice(0, 200);
   const snapshot = result ? buildBriefSnapshot(result, { projectTitle }) : body.snapshot || null;
   const state = result
@@ -227,6 +284,7 @@ function persistablePayload(body, baseVersion = null) {
     publicId: body.publicId || baseVersion?.publicId || '',
     projectTitle,
     projectType:
+      (sourceLocked && sourceClientRequest.projectType) ||
       body.projectType ||
       baseVersion?.projectType ||
       deriveProjectType({
@@ -265,6 +323,17 @@ function persistablePayload(body, baseVersion = null) {
     assumptionLedger,
     userOverrides,
     snapshot,
+    sourceClientRequest: sourceLocked
+      ? {
+          id: String(sourceClientRequest.id || '').slice(0, 120),
+          projectTitle: String(sourceClientRequest.projectTitle || '').slice(0, 120),
+          clientName: String(sourceClientRequest.clientName || 'Client').slice(0, 80),
+          projectType: String(sourceClientRequest.projectType || 'general').slice(0, 40),
+          timeline: String(sourceClientRequest.timeline || '').slice(0, 120),
+          budget: String(sourceClientRequest.budget || '').slice(0, 120),
+          summary: String(sourceClientRequest.summary || '').slice(0, 2000)
+        }
+      : null,
     currentVersion,
     versions: withDiffs
   };
@@ -316,7 +385,7 @@ export function createApp() {
     return res.json({ briefs });
   }));
 
-  app.post('/api/briefs', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
+  app.post('/api/briefs', requireAuth, asyncHandler(async (req, res) => {
     const body = req.body || {};
     const { rawPrompt, projectTitle } = body;
     if (!rawPrompt || !projectTitle) {
@@ -325,7 +394,15 @@ export function createApp() {
     if (briefSnapshotTooLarge(body)) {
       return res.status(413).json({ error: 'Brief snapshot is too large to save.' });
     }
-    const saved = await saveBriefRecord(req.user.id, persistablePayload(body));
+    // Clients own their projects too. A client-created project always starts
+    // from the lightweight client snapshot; only developers can supply analysed
+    // scope, so a client cannot bypass the developer-only analysis pipeline.
+    const result = req.user.role === 'client' ? clientProjectResult(body) : body.result || null;
+    const payload = {
+      ...persistablePayload({ ...body, ...(result ? { result } : {}) }),
+      ownerRole: req.user.role
+    };
+    const saved = await saveBriefRecord(req.user.id, payload);
     return res.status(201).json({ brief: saved });
   }));
 
@@ -359,7 +436,7 @@ export function createApp() {
     return res.json({ brief: updated });
   }));
 
-  app.patch('/api/briefs/:id/meta', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
+  app.patch('/api/briefs/:id/meta', requireAuth, asyncHandler(async (req, res) => {
     if (!validateBriefMetaUpdate(req.body)) {
       return res.status(400).json({
         error: `Invalid project metadata: ${formatAjvErrors(validateBriefMetaUpdate.errors)}`
@@ -452,7 +529,7 @@ export function createApp() {
     return res.json({ access });
   }));
 
-  app.post('/api/briefs/:id/access', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
+  app.post('/api/briefs/:id/access', requireAuth, asyncHandler(async (req, res) => {
     if (!validateAccessGrant(req.body)) {
       return res.status(400).json({ error: `Invalid access grant: ${formatAjvErrors(validateAccessGrant.errors)}` });
     }
@@ -471,7 +548,7 @@ export function createApp() {
     return res.status(201).json({ access: access || [] });
   }));
 
-  app.delete('/api/briefs/:id/access/:targetUserId', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
+  app.delete('/api/briefs/:id/access/:targetUserId', requireAuth, asyncHandler(async (req, res) => {
     const updated = await revokeBriefAccess(req.user.id, req.params.id, req.params.targetUserId);
     if (!updated) {
       return res.status(404).json({ error: 'Saved brief not found.' });
@@ -500,6 +577,30 @@ export function createApp() {
     const updated = await addDeveloperFeedback(req.user.id, req.params.id, req.user, req.body || {});
     if (!updated) {
       return res.status(404).json({ error: 'Saved brief not found or not shared with you.' });
+    }
+    if (updated.error) {
+      return res.status(400).json({ error: updated.error });
+    }
+    return res.status(201).json({
+      feedback: Array.isArray(updated.developerFeedback) ? updated.developerFeedback : []
+    });
+  }));
+
+  app.post('/api/briefs/:id/feedback/:feedbackId/replies', requireAuth, asyncHandler(async (req, res) => {
+    if (!validateDeveloperFeedbackReply(req.body || {})) {
+      return res.status(400).json({
+        error: `Invalid reply: ${formatAjvErrors(validateDeveloperFeedbackReply.errors)}`
+      });
+    }
+    const updated = await addDeveloperFeedbackReply(
+      req.user.id,
+      req.params.id,
+      req.params.feedbackId,
+      req.user,
+      req.body || {}
+    );
+    if (!updated) {
+      return res.status(404).json({ error: 'Feedback entry not found.' });
     }
     if (updated.error) {
       return res.status(400).json({ error: updated.error });
@@ -553,12 +654,12 @@ export function createApp() {
   }));
 
   app.get('/api/briefs/:id/share-preview', requireAuth, asyncHandler(async (req, res) => {
-    const brief = await getOwnedBriefRecord(req.user.id, req.params.id);
+    const brief = await getBriefRecord(req.user.id, req.params.id);
     if (!brief?.snapshot) return res.status(404).json({ error: 'Saved brief not found.' });
     return res.set('Cache-Control', 'no-store').json({ share: savedSharePreview(brief) });
   }));
 
-  app.post('/api/briefs/:id/share', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
+  app.post('/api/briefs/:id/share', requireAuth, asyncHandler(async (req, res) => {
     if (!validateShareToggle(req.body)) {
       return res.status(400).json({ error: `Invalid share toggle: ${formatAjvErrors(validateShareToggle.errors)}` });
     }
@@ -574,7 +675,7 @@ export function createApp() {
     });
   }));
 
-  app.delete('/api/briefs/:id', requireAuth, requireAccountRole('developer'), asyncHandler(async (req, res) => {
+  app.delete('/api/briefs/:id', requireAuth, asyncHandler(async (req, res) => {
     const deleted = await deleteBriefRecord(req.user.id, req.params.id);
     if (!deleted) {
       return res.status(404).json({ error: 'Saved brief not found.' });
@@ -725,7 +826,7 @@ export function createApp() {
   }));
 
   // Settings: list live models and test a user-supplied provider key before saving
-  app.post('/api/settings/models', requireAuth, async (req, res) => {
+  app.post('/api/settings/models', requireAuth, requireAccountRole('developer'), async (req, res) => {
     const { provider, apiKey } = req.body || {};
     const outcome = await listProviderModels({ provider, apiKey });
     if (!outcome.ok) {
@@ -734,7 +835,7 @@ export function createApp() {
     return res.json(outcome);
   });
 
-  app.post('/api/settings/test-provider', requireAuth, async (req, res) => {
+  app.post('/api/settings/test-provider', requireAuth, requireAccountRole('developer'), async (req, res) => {
     const { provider, apiKey, model } = req.body || {};
     const outcome = await testProviderConnection({ provider, apiKey, model });
     if (!outcome.ok) {
@@ -744,7 +845,7 @@ export function createApp() {
   });
 
   // Backwards-compatible Gemini-only route.
-  app.post('/api/settings/test-gemini', requireAuth, async (req, res) => {
+  app.post('/api/settings/test-gemini', requireAuth, requireAccountRole('developer'), async (req, res) => {
     const { apiKey, model } = req.body || {};
     const outcome = await testGeminiConnection({ apiKey, model });
     if (!outcome.ok) {

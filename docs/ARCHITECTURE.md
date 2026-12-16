@@ -10,35 +10,135 @@ For setup instructions, see the [README](../README.md). For endpoint-level detai
 
 BriefReady is a **single Node.js service**. Express exposes a small JSON API and, in production, serves the built React app from `client/dist`. The analysis pipeline is a deterministic core wrapped around a small number of constrained model calls. Models may only *propose* requirements and verdicts; deterministic code decides what becomes `Confirmed`. Shared JSON Schemas and enums live in `shared/` so the API boundary, the AI boundary, and the tests agree on the same contracts. JWT authentication and MongoDB-backed saved briefs sit around the pipeline; an in-memory store keeps development and tests runnable without a database.
 
+### 1.1 Overall system architecture
+
+```mermaid
+flowchart TB
+  subgraph Browser["Browser - React 19 + Vite"]
+    UI["Public pages, workspace, client dashboard, review views"]
+    Session["JWT session, role-aware navigation, local drafts"]
+    Export["In-browser PDF, DOCX, and Markdown export"]
+  end
+
+  subgraph Platform["Deployment"]
+    Vercel["Vercel - builds client/dist, hosts Express function, SPA fallback"]
+  end
+
+  subgraph Server["Express Service - server/index.js"]
+    Routes["REST + NDJSON API"]
+    Guard["inputGuard - validation, rate limit, request freeze"]
+    Auth["auth.js - JWT, role and ownership checks"]
+    Pipeline["pipeline.js - analysis orchestration"]
+    Recheck["recheckEngine.js - incremental follow-up"]
+    Modules["EGRV, CAMRD, conflictDetector, ICQP, briefCompiler, rules fallback"]
+    Collab["clientReview.js - client answers, feedback threads, access"]
+  end
+
+  subgraph Data["Persistence - server/db.js"]
+    Store["Storage layer"]
+    Mongo[("MongoDB Atlas - users, projects, versions, requests")]
+    Memory["In-memory fallback - development and tests"]
+  end
+
+  subgraph Providers["External AI Providers"]
+    AI["Gemini, Groq, OpenAI - structured JSON at temperature 0"]
+  end
+
+  Shared["shared/ - schemas, enums, state, diffs, templates, lexicons"]
+
+  Session --> UI
+  Export --> UI
+  UI --> Routes
+  Routes --> Guard
+  Guard --> Auth
+  Routes --> Pipeline
+  Routes --> Recheck
+  Routes --> Collab
+  Pipeline --> Modules
+  Recheck --> Modules
+  Pipeline --> AI
+  Recheck --> AI
+  Auth --> Store
+  Collab --> Store
+  Routes --> Store
+  Store --> Mongo
+  Store --> Memory
+  Shared -.->|contracts and rules| UI
+  Shared -.->|validation and logic| Pipeline
+  Shared -.->|lexicons and templates| Modules
+  Vercel -.->|serves SPA| UI
+  Vercel -.->|hosts API| Routes
 ```
-┌──────────────────────────────────────────────────────────────┐
-│ Browser (React 19 + Vite)                                    │
-│  • input + disclosure      • 4-state workspace               │
-│  • evidence highlighting   • Assumption Ledger               │
-│  • copy/export             • opt-in localStorage draft       │
-└───────────────────────────┬──────────────────────────────────┘
-                            │ POST /api/analyze (JSON)
-┌───────────────────────────▼──────────────────────────────────┐
-│ Express (server/index.js)                                    │
-│  security headers → JSON body limit → routes → static SPA    │
-└───────────────────────────┬──────────────────────────────────┘
-                            │
-┌───────────────────────────▼──────────────────────────────────┐
-│ inputGuard.js                                                │
-│  Ajv input validation · length · control chars · rate limit  │
-│  freeze request · SHA-256 hash · analysisId                  │
-└───────────────────────────┬──────────────────────────────────┘
-                            │
-┌───────────────────────────▼──────────────────────────────────┐
-│ pipeline.js                                                  │
-│  Call 1 → EGRV (L0/L1 → Call 2/L2 → L3) → rule table         │
-│  → conflicts → CAMRD → Call 3 → ICQP → brief compiler        │
-└───────────────────────────┬──────────────────────────────────┘
-                            │
-┌───────────────────────────▼──────────────────────────────────┐
-│ shared/ (schemas, enums, lexicons, domain templates)         │
-└──────────────────────────────────────────────────────────────┘
+
+The browser is untrusted and holds no server secret. Express is the trusted boundary: it validates input, enforces accounts and ownership, runs the deterministic core, and calls providers. Models may propose only; deterministic rules in `shared/` and `server/verification/` decide every status. MongoDB stores accounts, saved projects, versions and client requests; the in-memory store keeps development and tests runnable without a database.
+
+### 1.2 Project creation, API call workflow, and transitions
+
+```mermaid
+flowchart TB
+  subgraph Dev["Developer (user) - Create and Manage Project"]
+    D0["1. Sign in or register - POST /api/auth/login or /register"]
+    D1["2. Paste request or claim card - POST /api/client-requests/:id/start"]
+    D2["3. Run analysis stream - POST /api/analyze"]
+    D3["4. Review 4 states and resolve decisions - PUT /api/briefs/:id"]
+    D4["5. Save project and version - POST /api/briefs and .../versions"]
+    D5["6. Update metadata or restore - PATCH .../meta and POST .../restore"]
+    D6["7. Share link or invite client - POST .../share and .../access"]
+    D7["8. Apply or dismiss answers - PATCH .../responses/:rid"]
+    D8["9. Follow-up re-check - POST /api/analyze/recheck"]
+    D9["10. Revoke link or access - POST .../share and DELETE .../access/:uid"]
+
+    D0 --> D1
+    D1 --> D2
+    D2 --> D3
+    D3 --> D4
+    D4 --> D5
+    D4 --> D6
+    D6 --> D7
+    D7 -->|apply or dismiss| D3
+    D3 --> D8
+    D6 --> D9
+  end
+
+  subgraph SharedState["Shared Workflow States and Transitions"]
+    R1["Client Request Board: open -> in_progress"]
+    R2["Client Submissions: pending -> applied or dismissed"]
+  end
+
+  subgraph Cli["Client - Create and Manage Project"]
+    C0["1. Sign in or register - POST /api/auth/login or /register"]
+    C1["2. Post public request - POST /api/client-requests"]
+    C2["3. Create client-owned project - POST /api/briefs"]
+    C3["4. Manage metadata, share, access - PATCH .../meta, POST .../share"]
+    C4["5. Open review or share link - GET .../client-review or /api/share/:token"]
+    C5["6. Answer open questions - POST /api/share/:token/responses"]
+    C6["7. Approve named version - POST .../client-review"]
+    C7["8. Request change or reply - POST .../feedback and .../replies"]
+    C8["9. Manage own request - DELETE /api/client-requests/:id"]
+    C9["10. Read-only dev/client view - scope edits blocked with 403"]
+
+    C0 --> C1
+    C0 --> C2
+    C2 --> C3
+    C3 --> C4
+    C4 --> C5
+    C4 --> C6
+    C4 --> C7
+    C1 --> C8
+    C4 --> C9
+  end
+
+  C1 -.->|sanitized public card| R1
+  R1 -.->|developer claims card| D1
+  D6 -.->|share link or access grant| C4
+  C5 -.->|submits answer| R2
+  C6 -.->|submits approval| R2
+  C7 -.->|submits feedback| R2
+  R2 -.->|owner reviews| D7
 ```
+
+Transitions are enforced server-side: only a developer account runs analysis or edits brief scope; a client answer stays `pending` until the project owner applies or dismisses it; a saved version can be named, pinned and restored but is never rewritten in place; and revoking a share token makes the link return `404`. A client who owns a project can manage its metadata, sharing and access, but still cannot edit confirmed scope.
+
 
 ---
 
@@ -396,17 +496,17 @@ This is deliberately narrow: it catches quantitative contradictions, not arbitra
 
 ## 9. Authentication and persistence
 
-- **Auth (`server/auth.js`).** Passwords are hashed with `bcryptjs` (10 rounds). Registration requires a real name and a standard email address, accepts an optional `developer` or `client` role (`developer` by default), and keeps `user`/`admin` for compatibility. Login/registration return a 7-day HS256 JWT; `requireAuth` reads `Authorization: Bearer <token>` and sets `req.user`, while `optionalAuth` attaches a user when a token is present without rejecting anonymous requests. When login receives a role, a mismatch with a `client`/`developer` account returns `403`. `requireAccountRole('developer')` guards every route that runs analysis or mutates a brief, while `requireAccountRole('client')` guards posting a project request. `JWT_SECRET` is mandatory in production, random per process in development, and fixed for tests. Outside production, `connectDatabase` also seeds demo developer and demo client accounts (`demo@briefready.app`, `client@briefready.app`) so `/signin` offers one-click tester access to both roles.
+- **Auth (`server/auth.js`).** Passwords are hashed with `bcryptjs` (10 rounds). Registration requires a real name and a standard email address, accepts an optional `developer` or `client` role (`developer` by default), and keeps `user`/`admin` for compatibility. Login/registration return a 7-day HS256 JWT; `requireAuth` reads `Authorization: Bearer <token>` and sets `req.user`, while `optionalAuth` attaches a user when a token is present without rejecting anonymous requests. When login receives a role, a mismatch with a `client`/`developer` account returns `403`. `requireAccountRole('developer')` guards analysis, provider settings, and brief-scope edits; `requireAccountRole('client')` guards posting a project request. Project ownership is checked separately from role, so a client can own a project and manage its sharing. `JWT_SECRET` is mandatory in production, random per process in development, and fixed for tests. Outside production, `connectDatabase` also seeds demo developer and demo client accounts (`demo@briefready.app`, `client@briefready.app`) so `/signin` offers one-click tester access to both roles.
 - **Storage (`server/db.js`).** With a reachable `MONGODB_URI`, Mongoose is used; without one outside production, an in-memory store keeps the app runnable. Production startup fails if MongoDB is not configured. `getStorageMode()` reports `mongodb` or `memory_fallback` to `/api/health`.
-- **Models (`server/models.js`).** `UserModel` stores name, unique lowercase email, password hash, and role (developer by default). `BriefRecordModel` stores a user-scoped project: title, raw prompt, project type/status/tags/archive flag, version label, the full analysis snapshot, user overrides, deadline/budget/definition-of-done parameters, workspace settings, ledger, version records, counts, share state (token + enabled + updated time), a `sharedWith` access list (`userId`, `name`, `email`, `role`, `grantedAt`, `grantedVia`), developer feedback entries, and `clientResponses` (`questionId`, `questionText`, `answerText`, `respondentName`, private `respondentUserId`, `status`, timestamps). `ClientRequestModel` stores a client's lightweight project request (`userId`, `clientName`, `clientEmail`, title, summary, type, budget, timeline, status) separately from analysed briefs.
+- **Models (`server/models.js`).** `UserModel` stores name, unique lowercase email, password hash, and role (developer by default). `BriefRecordModel` stores a project with an owning `userId` and `ownerRole` (client or developer): title, raw prompt, project type/status/tags/archive flag, version label, the full analysis snapshot, user overrides, deadline/budget/definition-of-done parameters, workspace settings, ledger, version records, counts, share state (token + enabled + updated time), a `sharedWith` access list (`userId`, `name`, `email`, `role`, `grantedAt`, `grantedVia`), developer feedback entries, and `clientResponses` (`questionId`, `questionText`, `answerText`, `respondentName`, private `respondentUserId`, `status`, timestamps). `ClientRequestModel` stores a client's lightweight project request (`userId`, `clientName`, `clientEmail`, title, summary, type, budget, timeline, status) separately from analysed briefs.
 - **Versioning (`shared/briefState.js`, `shared/briefDiff.js`).** Every save appends a version record with a dated snapshot of the analysis, overrides, ledger, counts, and a deterministic structured diff (resolved, updated, added, still-open) against the previous revision. Revisions carry an optional `label` and `pinned` flag; the current revision can be saved, renamed, pinned, or restored as a new revision but never deleted, and unpinned unnamed history is trimmed past 40 revisions. `currentVersion` tracks the newest record; a sparse unique index on `shareToken` keeps public links unambiguous.
 - **Sharing.** `POST /api/briefs/:id/share` toggles a random share token and syncs `projectStatus` to `shared` or back to `draft`. `buildSharePayload` constructs the public projection, stripping owner identity, access lists, feedback, client respondent user IDs, tokens, and API keys. `GET /api/share/:token` is public and rate-limited; when the caller supplies a valid token it also records that signed-in viewer in `sharedWith` (`grantedVia: "share_link"`), and revocation clears the token so the link returns `404`. `POST /api/share/:token/responses` stores client answers as `pending` and never promotes them; `PATCH /api/briefs/:id/responses/:responseId` is owner-only.
-- **Access control.** Reads are scoped to the owner plus accounts in `sharedWith`; all mutations (update, meta, share, delete, access grant/revoke, feedback status) remain owner-only. `getOwnedBriefRecord` enforces owner writes and `getBriefRecord` returns `isOwner`/`accessRole` for shared readers with `shareToken` omitted. Owners manage direct access by registered email through `/api/briefs/:id/access`.
-- **Developer feedback.** Owner and shared readers can append text or voice-transcribed suggestions scoped to a section and optional requirement ID. Each entry stores author identity/role, `source`, and `status` (`open`, `acknowledged`, `resolved`); only the owner changes status.
+- **Access control.** Reads are scoped to the owner plus accounts in `sharedWith`; ownership writes (meta, share, delete, access grant/revoke, feedback status) work for an owner of either role, while brief-scope edits remain developer-only. `getOwnedBriefRecord` enforces owner writes and `getBriefRecord` returns `ownerRole`, `isOwner`/`accessRole` for shared readers with `shareToken` omitted. Owners manage direct access by registered email through `/api/briefs/:id/access`; a client owner can invite developers, and a developer owner can invite clients or other developers.
+- **Developer feedback.** Owner and shared readers can append text or voice-transcribed notes and questions scoped to a section and optional requirement ID. Each entry stores author identity/role, `source`, `kind` (`note`, `question`, `change_request`), nested `replies`, and `status` (`open`, `acknowledged`, `resolved`). Either role can reply in a thread; only the project owner changes status.
 - **Client question answering.** Clients answer open questions on `/share/:token`; answers are stored in `clientResponses` as `pending`. The workspace lists them under *Client replies*, where the owner can **Verify & apply** (recording a `client_reply` entry in the Assumption Ledger and a `user_confirmed` item) or **Dismiss**. The public payload shows submitted answers with `Submitted · Awaiting developer review` or `Applied to brief`; dismissed replies are hidden. Nothing bypasses EGRV or inherits client authority.
-- **Client project requests.** Clients cannot create analysed briefs, so `/requests` gives them a small form that stores a `ClientRequestModel` row: title, summary, optional type/budget/timeline, and `open` status. The board (`GET /api/client-requests`) is public and sanitized, exposing the client's display name and an aggregate `activeDeveloperCount` but never their email, user id, or developer identities. Only the owning client can delete a request.
+- **Client project requests.** Clients can own projects directly, and `/requests` also gives them a small form that stores a `ClientRequestModel` row: title, summary, optional type/budget/timeline, and `open` status. The board (`GET /api/client-requests`) is public and sanitized, exposing the client's display name and an aggregate `activeDeveloperCount` but never their email, user id, or developer identities. Only the owning client can delete a request.
 - **Starting work from a request.** A signed-in developer selects **Work on this** on a public card. `POST /api/client-requests/:id/start` adds the caller to a private `developers` list, flips the request to `in_progress`, and is idempotent, so starting twice still counts once. The workspace then opens prefilled with the client's title and summary as that developer's own intake, and the resulting analysed brief is saved under their account. Multiple developers can therefore hold independent briefs for the same public request; the board only ever exposes the count, never who they are.
-- **Client review is read-only by construction.** Shared clients can answer only the dedicated open questions, approve a named version, and post a *Request a change* note to the existing developer-feedback route. The workspace hides inline edit controls for scope items, missing decisions, title, deadline, budget, and definition of done, and every brief mutation remains behind `requireAccountRole('developer')`. A client change request is feedback: it never edits the brief, changes a requirement state, or promotes an item to `Confirmed`. Only the owner can acknowledge or resolve it.
+- **Client review is read-only by construction.** Shared clients can answer only the dedicated open questions, approve a named version, and post a *Request a change* note to the existing developer-feedback route. Developer questions appear in the client dashboard and client workspace with inline reply forms. The workspace hides inline edit controls for scope items, missing decisions, title, deadline, budget, and definition of done, and every brief-scope mutation remains developer-only. A client change request is feedback: it never edits the brief, changes a requirement state, or promotes an item to `Confirmed`. Only the project owner can acknowledge or resolve it.
 - **Scoping.** Every `/api/briefs` operation filters by `req.user.id` or `sharedWith` membership; library queries accept `q`, `type`, `status`, `shared`, `sort`, and `limit`, cap at 50 lightweight summaries with type/status/tag/version metadata plus shared/feedback counts and workspace settings, and return full snapshots only on open. Signed-in workspaces are autosaved to the owner's history by default; signed-out analyses are never persisted.
 
 ---
@@ -551,23 +651,10 @@ Warm paper (`#f7f5ef`) and white provide the base surfaces, navy (`#0b1b3a`) sup
 
 | Suite | Focus |
 | :--- | :--- |
-| `tests/api.test.js` | Route contracts, degraded end-to-end analysis, non-project detection, injection resistance. |
-| `tests/auth_briefs.test.js` | Registration, login, JWT validation, protected access, and user-scoped brief CRUD. |
-| `tests/auth_ui.test.js` | Protected client routes redirect unauthenticated visitors to sign-in. |
-| `tests/egrv.test.js` | Span resolution tiers, negation/condition/optionality handling, grounding, and the demote-only invariant. |
-| `tests/camrd_icqp.test.js` | Exclusion handling, delegation, ranking, cap, dependency order, brief placeholders. |
-| `tests/voice_version_share.test.js` | Voice-intent classification, deterministic revision diffs, versioned save/restore, owner scoping, sanitized public shares, revocation, and incremental re-checks. |
-| `tests/projects_versions.test.js` | Project type mapping, version-tag formatting, tag normalization, owner-scoped text/type/status filters, metadata updates, named/pinned/restored revisions, guarded deletes, and voice silence/no-speech timers. |
-| `tests/access_feedback_roles.test.js` | Role selection and validation, role-mismatch login, `sharedWith` read scoping, owner-only writes, direct grant/revoke, share-link viewer recording, and text/voice developer feedback status. |
-| `tests/client_responses.test.js` | Public client answers, sanitized share payloads, revoked-link rejection, payload validation, owner-only apply/dismiss, and private respondent-ID isolation. |
-| `tests/client_review.test.js` | Private client review payloads, scoped replies and approvals, stale approval rejection, and owner-only review access. |
-| `tests/groq_provider.test.js` | Groq provider routing, model defaults, and fallback behavior. |
-| `tests/report_export.test.js` | Shared report model parity across PDF, DOCX, and Markdown exports. |
-| `tests/client_requests.test.js` | Client request posting, sanitized public board, validation, developer/anonymous denial, owner-only deletion, and developer-only brief creation. |
-| `tests/client_requests_ui.test.js` | The client request board stays quiet on a failed first load and shows errors only after an explicit refresh. |
-| `tests/degraded_reason.test.js` | Raw provider payloads, HTTP codes, and API-key fragments are mapped to short user-facing degraded-mode reasons; rate limit, timeout, outage, network, and unknown failures never leak internals. |
-| `tests/history.test.js` | Autosaved draft revisions, grouped library summaries, resume state, and lightweight owner-scoped history payloads. |
-| `tests/budget.test.js` | INR budget presets, custom amount parsing, and formatting. |
+| `tests/pipeline.test.js` | Span resolution tiers, polarity/condition/optionality handling, grounding, the demote-only invariant, gaps and question ranking, brief compilation, degraded end-to-end analysis, streaming, re-checks, injection resistance, provider failures, and report/PDF/DOCX/Markdown parity. |
+| `tests/auth_projects.test.js` | Registration, login, JWT validation, roles and demo accounts, owner-scoped brief CRUD, autosaved revisions, filters and metadata, named/pinned/restored versions, sanitized public shares, direct grants, and revocation. |
+| `tests/client_collaboration.test.js` | Client request posting and developer starts, frozen source requests, pending client answers with owner-only apply/dismiss, private client review and version-tied approval, two-way feedback, client-owned projects, and developer-only settings. |
+| `tests/ui.test.js` | Protected-route redirects, session retry, request-board error behavior and public cards, voice-intent classification, deterministic revision diffs, and INR budget formatting. |
 
 Tests are deterministic and offline: no provider credentials or reachable database are needed. The API tests force degraded mode through the request body, and the in-memory store is used under `NODE_ENV=test`.
 
@@ -581,7 +668,7 @@ Tests are deterministic and offline: no provider credentials or reachable databa
 2. Use a unique prefix for `fieldId` values (e.g. `crm_`).
 3. Provide `presencePatterns`, `exclusionPatterns`, `delegationPatterns`, `factorScores`, and a `tier`.
 4. If it is a new domain value, add it to `PROJECT_DOMAINS` in `shared/reasonCodes.js` and to the Call 1 schema enum automatically (it imports the constant).
-5. Add a test in `tests/camrd_icqp.test.js`.
+5. Add a test in `tests/pipeline.test.js`.
 
 ### Add a provider
 

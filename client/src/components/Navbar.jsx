@@ -9,7 +9,8 @@ import {
   UserPlus,
   Settings,
   FolderKanban,
-  Briefcase
+  Briefcase,
+  LayoutDashboard
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.jsx';
 import ApiSettingsModal from './ApiSettingsModal.jsx';
@@ -19,6 +20,7 @@ export default function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const navigate = useNavigate();
+  const isClient = currentUser?.role === 'client';
 
   function handleLogout() {
     logout();
@@ -59,24 +61,49 @@ export default function Navbar() {
           >
             Documentation
           </NavLink>
-          <NavLink
-            to="/workspace"
-            className={({ isActive }) => `br-nav-link br-nav-workspace ${isActive ? 'active' : ''}`}
-          >
-            Workspace
-          </NavLink>
-          <NavLink
-            to="/briefs"
-            className={({ isActive }) => `br-nav-link ${isActive ? 'active' : ''}`}
-          >
-            <FolderKanban size={14} /> Projects
-          </NavLink>
-          <NavLink
-            to="/requests"
-            className={({ isActive }) => `br-nav-link ${isActive ? 'active' : ''}`}
-          >
-            <Briefcase size={14} /> Client Requests
-          </NavLink>
+          {isClient ? (
+            <>
+              <NavLink
+                to="/dashboard"
+                className={({ isActive }) => `br-nav-link br-nav-workspace ${isActive ? 'active' : ''}`}
+              >
+                <LayoutDashboard size={14} /> Dashboard
+              </NavLink>
+              <NavLink
+                to="/requests"
+                className={({ isActive }) => `br-nav-link ${isActive ? 'active' : ''}`}
+              >
+                <Briefcase size={14} /> Request Board
+              </NavLink>
+              <NavLink
+                to="/briefs"
+                className={({ isActive }) => `br-nav-link ${isActive ? 'active' : ''}`}
+              >
+                <FolderKanban size={14} /> Projects
+              </NavLink>
+            </>
+          ) : (
+            <>
+              <NavLink
+                to="/workspace"
+                className={({ isActive }) => `br-nav-link br-nav-workspace ${isActive ? 'active' : ''}`}
+              >
+                Workspace
+              </NavLink>
+              <NavLink
+                to="/briefs"
+                className={({ isActive }) => `br-nav-link ${isActive ? 'active' : ''}`}
+              >
+                <FolderKanban size={14} /> Projects
+              </NavLink>
+              <NavLink
+                to="/requests"
+                className={({ isActive }) => `br-nav-link ${isActive ? 'active' : ''}`}
+              >
+                <Briefcase size={14} /> Client Requests
+              </NavLink>
+            </>
+          )}
         </nav>
 
         <div className="br-header-actions">
@@ -85,14 +112,16 @@ export default function Navbar() {
               <span className="br-user-pill" title={currentUser.email}>
                 {currentUser.name}
               </span>
-              <button
-                type="button"
-                className={`br-btn br-btn-sm ${customAiKey ? 'br-btn-primary' : ''}`}
-                onClick={() => setShowSettings(true)}
-                title="API Settings"
-              >
-                <Settings size={14} /> Settings
-              </button>
+              {!isClient && (
+                <button
+                  type="button"
+                  className={`br-btn br-btn-sm ${customAiKey ? 'br-btn-primary' : ''}`}
+                  onClick={() => setShowSettings(true)}
+                  title="API Settings"
+                >
+                  <Settings size={14} /> Settings
+                </button>
+              )}
               <button
                 type="button"
                 className="br-btn br-btn-sm"
@@ -136,28 +165,46 @@ export default function Navbar() {
           <NavLink to="/docs" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
             Documentation
           </NavLink>
-          <NavLink to="/workspace" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
-            Workspace <ArrowRight size={14} />
-          </NavLink>
-          <NavLink to="/briefs" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
-            Projects
-          </NavLink>
-          <NavLink to="/requests" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
-            Client Requests
-          </NavLink>
+          {isClient ? (
+            <>
+              <NavLink to="/dashboard" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
+                Dashboard <ArrowRight size={14} />
+              </NavLink>
+              <NavLink to="/requests" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
+                Request Board
+              </NavLink>
+              <NavLink to="/briefs" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
+                Projects
+              </NavLink>
+            </>
+          ) : (
+            <>
+              <NavLink to="/workspace" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
+                Workspace <ArrowRight size={14} />
+              </NavLink>
+              <NavLink to="/briefs" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
+                Projects
+              </NavLink>
+              <NavLink to="/requests" className="br-mobile-nav-item" onClick={() => setMobileOpen(false)}>
+                Client Requests
+              </NavLink>
+            </>
+          )}
           <div className="br-mobile-auth-row">
             {currentUser ? (
               <>
-                <button
-                  type="button"
-                  className="br-btn br-btn-sm"
-                  onClick={() => {
-                    setMobileOpen(false);
-                    setShowSettings(true);
-                  }}
-                >
-                  <Settings size={14} /> Settings
-                </button>
+                {!isClient && (
+                  <button
+                    type="button"
+                    className="br-btn br-btn-sm"
+                    onClick={() => {
+                      setMobileOpen(false);
+                      setShowSettings(true);
+                    }}
+                  >
+                    <Settings size={14} /> Settings
+                  </button>
+                )}
                 <button type="button" className="br-btn br-btn-sm" onClick={handleLogout}>
                   <LogOut size={14} /> Sign Out ({currentUser.name})
                 </button>
@@ -175,7 +222,9 @@ export default function Navbar() {
           </div>
         </div>
       )}
-      <ApiSettingsModal isOpen={showSettings} onClose={() => setShowSettings(false)} />
+      {!isClient && (
+        <ApiSettingsModal isOpen={showSettings} onClose={() => setShowSettings(false)} />
+      )}
     </header>
   );
 }

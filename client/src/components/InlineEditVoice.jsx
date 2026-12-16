@@ -18,6 +18,18 @@ export default function InlineEditVoice({ label = 'this decision', onTranscript,
   });
 
   const listening = voice.isListening || voice.fallbackRecording;
+  const transcribing = voice.fallbackBusy;
+  const stateLabel = transcribing
+    ? 'Transcribing'
+    : voice.fallbackRecording
+      ? 'Recording'
+      : listening
+        ? 'Listening'
+        : voice.voiceState === 'processing'
+          ? 'Processing'
+          : voice.voiceState === 'error'
+            ? 'Microphone issue'
+            : 'Ready';
 
   function toggleDictation() {
     if (voice.isListening) {
@@ -38,18 +50,28 @@ export default function InlineEditVoice({ label = 'this decision', onTranscript,
   return (
     <>
       <div className="br-wizard-voice">
+        <span
+          className={`br-voice-state is-${
+            transcribing ? 'transcribing' : voice.fallbackRecording ? 'recording' : listening ? 'listening' : 'idle'
+          }`}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="br-voice-dot" aria-hidden="true" />
+          {stateLabel}
+        </span>
         {(voice.sttSupported || voice.fallbackSupported) && (
           <button
             type="button"
-            className={`br-btn br-btn-sm ${listening ? 'br-btn-primary' : ''}`}
+            className={`br-btn br-btn-sm br-voice-launcher ${listening ? 'br-btn-primary is-listening' : ''}`}
             onClick={toggleDictation}
-            disabled={voice.fallbackBusy}
+            disabled={voice.fallbackBusy || voice.voiceState === 'processing'}
           >
             {listening ? <Radio size={13} /> : <Mic size={13} />}
             {voice.fallbackBusy
               ? 'Transcribing…'
               : voice.isListening
-                ? 'Listening…'
+                ? 'Stop listening'
                 : voice.fallbackRecording
                   ? 'Stop & send'
                   : 'Dictate decision'}
@@ -57,7 +79,7 @@ export default function InlineEditVoice({ label = 'this decision', onTranscript,
         )}
         <button
           type="button"
-          className="br-btn br-btn-sm"
+          className="br-btn br-btn-sm br-voice-read"
           onClick={() => voice.speak(`Edit ${label}`)}
           disabled={!voice.ttsSupported}
         >

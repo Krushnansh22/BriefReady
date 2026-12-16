@@ -12,9 +12,11 @@ const HowItWorksPage = lazy(() => import('./pages/HowItWorksPage.jsx'));
 const DocumentationPage = lazy(() => import('./pages/DocumentationPage.jsx'));
 const SavedBriefsPage = lazy(() => import('./pages/SavedBriefsPage.jsx'));
 const DeveloperViewPage = lazy(() => import('./pages/DeveloperViewPage.jsx'));
+const ClientViewPage = lazy(() => import('./pages/ClientViewPage.jsx'));
 const ClientReviewPage = lazy(() => import('./pages/ClientReviewPage.jsx'));
 const SharedStatusPage = lazy(() => import('./pages/SharedStatusPage.jsx'));
 const ClientRequestsPage = lazy(() => import('./pages/ClientRequestsPage.jsx'));
+const ClientDashboardPage = lazy(() => import('./pages/ClientDashboardPage.jsx'));
 const SignInPage = lazy(() => import('./pages/SignInPage.jsx'));
 const RegisterPage = lazy(() => import('./pages/RegisterPage.jsx'));
 
@@ -82,6 +84,14 @@ export default function App() {
                 <Route path="/sample" element={<SampleBriefPage />} />
                 <Route path="/requests" element={<ClientRequestsPage />} />
                 <Route
+                  path="/dashboard"
+                  element={
+                    <ProtectedRoute>
+                      <ClientDashboardPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
                   path="/workspace"
                   element={
                     <ProtectedRoute>
@@ -105,6 +115,14 @@ export default function App() {
                   element={
                     <ProtectedRoute>
                       <DeveloperViewPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/project/:id/client"
+                  element={
+                    <ProtectedRoute>
+                      <ClientViewPage />
                     </ProtectedRoute>
                   }
                 />

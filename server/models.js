@@ -22,6 +22,19 @@ const SharedAccessSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const FeedbackReplySchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true },
+    authorId: { type: String, required: true },
+    authorName: { type: String, required: true },
+    authorRole: { type: String, default: 'developer' },
+    comment: { type: String, required: true },
+    source: { type: String, enum: ['text', 'voice'], default: 'text' },
+    createdAt: { type: String, required: true }
+  },
+  { _id: false }
+);
+
 const DeveloperFeedbackSchema = new mongoose.Schema(
   {
     id: { type: String, required: true },
@@ -32,7 +45,9 @@ const DeveloperFeedbackSchema = new mongoose.Schema(
     targetItemId: { type: String, default: '' },
     comment: { type: String, required: true },
     source: { type: String, enum: ['text', 'voice'], default: 'text' },
+    kind: { type: String, enum: ['note', 'question', 'change_request'], default: 'note' },
     status: { type: String, enum: ['open', 'acknowledged', 'resolved'], default: 'open' },
+    replies: { type: [FeedbackReplySchema], default: [] },
     createdAt: { type: String, required: true }
   },
   { _id: false }
@@ -73,6 +88,13 @@ const LedgerEntrySchema = new mongoose.Schema(
 const BriefRecordSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    // Owner role is separate from the account role of whoever is viewing the
+    // project. A client can own a project and invite developers to it.
+    ownerRole: {
+      type: String,
+      enum: ['client', 'developer', 'user', 'admin'],
+      default: 'developer'
+    },
     projectTitle: { type: String, required: true, trim: true, maxlength: 200 },
     publicId: { type: String, index: { unique: true, sparse: true }, trim: true, maxlength: 24 },
     projectType: {
@@ -107,6 +129,9 @@ const BriefRecordSchema = new mongoose.Schema(
     userOverrides: { type: mongoose.Schema.Types.Mixed, default: {} },
     // Full analysis snapshot so a saved brief can be reopened exactly.
     snapshot: { type: mongoose.Schema.Types.Mixed, default: null },
+    // Frozen source request when a developer starts from a public client
+    // request. Its title, type, timeline, budget and text cannot be edited.
+    sourceClientRequest: { type: mongoose.Schema.Types.Mixed, default: null },
     currentVersion: { type: Number, default: 1 },
     versions: { type: [mongoose.Schema.Types.Mixed], default: [] },
     // Public, revocable client-facing share token (unique only when present).

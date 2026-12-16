@@ -25,6 +25,7 @@ const FALLBACK_MODELS = {
 
 export default function ApiSettingsModal({ isOpen, onClose }) {
   const {
+    currentUser,
     authToken,
     customAiProvider,
     customAiKey,
@@ -62,7 +63,7 @@ export default function ApiSettingsModal({ isOpen, onClose }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, customAiProvider, customAiKey, customAiModel, rememberAiKey]);
 
-  if (!isOpen) return null;
+  if (!isOpen || currentUser?.role === 'client') return null;
 
   const trimmedKey = apiKeyInput.trim();
   const isVerifiedForCurrentInput = Boolean(

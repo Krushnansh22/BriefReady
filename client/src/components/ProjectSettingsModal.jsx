@@ -1,6 +1,6 @@
 import ModalFrame from './ModalFrame.jsx';
 import React, { useEffect, useId, useState } from 'react';
-import { X, Settings, Save } from 'lucide-react';
+import { X, Settings, Save, Code2, Eye } from 'lucide-react';
 import {
   PROJECT_TYPES,
   PROJECT_TYPE_LABELS,
@@ -25,7 +25,9 @@ export default function ProjectSettingsModal({
   saving = false,
   error = null,
   onClose,
-  onSave
+  onSave,
+  onPreviewRole,
+  sourceLocked = false
 }) {
   const tabId = useId();
 
@@ -145,6 +147,13 @@ export default function ProjectSettingsModal({
             aria-labelledby={`${tabId}-${tab}`}>
             {tab === 'general' && (
               <>
+                {sourceLocked && (
+                  <p className="br-banner br-banner-blue" role="status">
+                    This project was created from the client&apos;s request. Its name and type stay
+                    exactly as the client posted them; only status, tags and workspace preferences
+                    can change.
+                  </p>
+                )}
                 <label className="br-field-label" htmlFor="project-name">
                   Project name
                 </label>
@@ -153,6 +162,8 @@ export default function ProjectSettingsModal({
                   className="br-input"
                   value={title}
                   maxLength={200}
+                  readOnly={sourceLocked}
+                  aria-readonly={sourceLocked ? 'true' : undefined}
                   onChange={(event) => {
                     setTitle(event.target.value);
                     setLocalError(null);
@@ -169,6 +180,7 @@ export default function ProjectSettingsModal({
                       id="project-type"
                       className="br-input br-select"
                       value={type}
+                      disabled={sourceLocked}
                       onChange={(event) => setType(event.target.value)}
                     >
                       {PROJECT_TYPES.map((value) => (
@@ -229,6 +241,8 @@ export default function ProjectSettingsModal({
                   className="br-input"
                   value={deadline}
                   maxLength={160}
+                  readOnly={sourceLocked}
+                  aria-readonly={sourceLocked ? 'true' : undefined}
                   placeholder="e.g. 15 March 2026"
                   onChange={(event) => setDeadline(event.target.value)}
                 />
@@ -240,6 +254,8 @@ export default function ProjectSettingsModal({
                   className="br-input"
                   value={budget}
                   maxLength={160}
+                  readOnly={sourceLocked}
+                  aria-readonly={sourceLocked ? 'true' : undefined}
                   placeholder="e.g. ₹1,50,000"
                   onChange={(event) => setBudget(event.target.value)}
                 />
@@ -260,36 +276,98 @@ export default function ProjectSettingsModal({
             {tab === 'workspace' && (
               <>
                 <p className="br-muted-note" style={{ marginTop: 0 }}>
-                  Control what people you share this project with can do.
+                  Control what people you share this project with can do. These preferences apply to
+                  shared developers and client reviewers.
                 </p>
-                <label className="br-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={allowDeveloperSuggestions}
-                    onChange={(event) => setAllowDeveloperSuggestions(event.target.checked)}
-                  />
-                  <span>Allow shared developers to submit change suggestions.</span>
-                </label>
-                <label className="br-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={allowVoiceFeedback}
-                    onChange={(event) => setAllowVoiceFeedback(event.target.checked)}
-                  />
-                  <span>Allow voice-transcribed feedback from shared developers.</span>
-                </label>
-                <label className="br-field-label" htmlFor="project-default-view">
-                  Default view when a shared developer opens this project
-                </label>
-                <select
-                  id="project-default-view"
-                  className="br-input br-select"
-                  value={defaultView}
-                  onChange={(event) => setDefaultView(event.target.value)}
-                >
-                  <option value="workspace">Workspace</option>
-                  <option value="developer">Developer view</option>
-                </select>
+
+                <div className="br-settings-block">
+                  <span className="br-field-label">Shared developer permissions</span>
+                  <label className="br-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={allowDeveloperSuggestions}
+                      onChange={(event) => setAllowDeveloperSuggestions(event.target.checked)}
+                    />
+                    <span>Allow shared developers to submit change suggestions.</span>
+                  </label>
+                  <label className="br-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={allowVoiceFeedback}
+                      onChange={(event) => setAllowVoiceFeedback(event.target.checked)}
+                    />
+                    <span>Allow voice-transcribed feedback from shared developers.</span>
+                  </label>
+                </div>
+
+                <div className="br-settings-block">
+                  <span className="br-field-label">Default view for shared developers</span>
+                  <p className="br-muted-note" style={{ margin: '0.15rem 0 0' }}>
+                    Choose the first screen a shared developer sees when they open this project.
+                  </p>
+                  <div className="br-settings-choice-grid" role="radiogroup" aria-label="Default view for shared developers">
+                    <label className={`br-settings-choice ${defaultView === 'workspace' ? 'is-selected' : ''}`}>
+                      <input
+                        type="radio"
+                        name="default-view"
+                        value="workspace"
+                        checked={defaultView === 'workspace'}
+                        onChange={() => setDefaultView('workspace')}
+                      />
+                      <span>
+                        <strong>Workspace</strong>
+                        <small>Scope review, decisions, and the shared feedback surface.</small>
+                      </span>
+                    </label>
+                    <label className={`br-settings-choice ${defaultView === 'developer' ? 'is-selected' : ''}`}>
+                      <input
+                        type="radio"
+                        name="default-view"
+                        value="developer"
+                        checked={defaultView === 'developer'}
+                        onChange={() => setDefaultView('developer')}
+                      />
+                      <span>
+                        <strong>Developer view</strong>
+                        <small>Handover-focused summary with responsibility notes.</small>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                {onPreviewRole && (
+                  <div className="br-settings-block">
+                    <span className="br-field-label">Cross-role preview</span>
+                    <p className="br-muted-note" style={{ margin: '0.15rem 0 0' }}>
+                      Open a read-only preview to check what another role sees before you share this
+                      project. Previews never edit the brief.
+                    </p>
+                    <div className="br-settings-choice-grid">
+                      <button
+                        type="button"
+                        className="br-settings-choice"
+                        onClick={() => onPreviewRole('developer')}
+                      >
+                        <Code2 size={16} />
+                        <span>
+                          <strong>Preview developer view</strong>
+                          <small>See the handover summary a shared developer opens.</small>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="br-settings-choice"
+                        onClick={() => onPreviewRole('client')}
+                      >
+                        <Eye size={16} />
+                        <span>
+                          <strong>Preview client view</strong>
+                          <small>See the read-only status layout clients review.</small>
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </>
             )}
 

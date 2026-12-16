@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../context/AuthContext.jsx';
 import { groupHistory, formatHistoryTime } from '../utils/historyGroups.js';
 import ProjectSettingsModal from '../components/ProjectSettingsModal.jsx';
+import ShareModal from '../components/ShareModal.jsx';
 import {
   PROJECT_TYPES,
   PROJECT_TYPE_LABELS,
@@ -69,6 +70,7 @@ export default function SavedBriefsPage() {
   const [sort, setSort] = useState('recent');
   const [openingId, setOpeningId] = useState(null);
   const [settingsBrief, setSettingsBrief] = useState(null);
+  const [shareBrief, setShareBrief] = useState(null);
   const [archivedProject, setArchivedProject] = useState(null);
   const [savingMeta, setSavingMeta] = useState(false);
   const [metaError, setMetaError] = useState(null);
@@ -168,6 +170,10 @@ export default function SavedBriefsPage() {
 
   async function handleLoadIntoWorkspace(brief) {
     if (!authToken || openingId) return;
+    if (currentUser?.role === 'client') {
+      navigate(`/review/${encodeURIComponent(brief._id)}`);
+      return;
+    }
     if (!brief.isOwner && brief.canClientReview) {
       navigate(`/review/${encodeURIComponent(brief._id)}`);
       return;
@@ -195,7 +201,25 @@ export default function SavedBriefsPage() {
   }
 
   function openDeveloperView(brief) {
-    navigate(`/project/${encodeURIComponent(brief._id)}/developer`);
+    window.open(`/project/${encodeURIComponent(brief._id)}/developer`, '_blank', 'noopener,noreferrer');
+  }
+
+  function openClientView(brief) {
+    window.open(`/project/${encodeURIComponent(brief._id)}/client`, '_blank', 'noopener,noreferrer');
+  }
+
+  async function openShare(brief) {
+    if (!authToken) return;
+    setShareBrief(brief);
+    try {
+      const res = await fetch(`/api/briefs/${encodeURIComponent(brief._id)}`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.brief) setShareBrief({ ...brief, ...data.brief });
+    } catch {
+      // The share modal can still load and create a link for an owned project.
+    }
   }
 
   const filtersActive = Boolean(search.trim()) || typeFilter !== 'all' || statusFilter !== 'all';
@@ -457,12 +481,9 @@ export default function SavedBriefsPage() {
                           {brief.versionTag || `v${brief.currentVersion || 1}`}
                         </span>
                         <span className="br-badge br-badge-mono">
-                          {brief.isOwner === false ? 'Shared · ' : 'Owner'}
                           {brief.isOwner === false
-                            ? brief.accessRole === 'developer'
-                              ? 'Developer'
-                              : 'Client'
-                            : ''}
+                            ? `Shared · ${brief.accessRole === 'developer' ? 'Developer' : 'Client'}`
+                            : `Owner · ${brief.ownerRole === 'client' ? 'Client' : 'Developer'}`}
                         </span>
                         {brief.openFeedback > 0 && (
                           <span className="br-badge br-badge-unclear">
@@ -507,21 +528,39 @@ export default function SavedBriefsPage() {
                         >
                           {openingId === brief._id
                             ? 'Opening…'
-                            : brief.isOwner === false && currentUser?.role === 'developer'
-                              ? 'Open Developer View'
-                              : 'Open Workspace'}{' '}
+                            : currentUser?.role === 'client'
+                              ? 'Open review'
+                              : brief.isOwner === false && currentUser?.role === 'developer'
+                                ? 'Open Developer View'
+                                : 'Open Workspace'}{' '}
                           <ArrowRight size={14} />
                         </button>
+                        {currentUser?.role !== 'client' && (
+                          <button
+                            type="button"
+                            className="br-btn br-btn-sm"
+                            onClick={() => openDeveloperView(brief)}
+                          >
+                            Developer View
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="br-btn br-btn-sm"
-                          onClick={() => openDeveloperView(brief)}
+                          onClick={() => openClientView(brief)}
                         >
-                          Developer View
+                          Client View
                         </button>
                         <div className="br-saved-actions">
                           {brief.isOwner !== false && (
                             <>
+                              <button
+                                type="button"
+                                className="br-btn br-btn-sm br-btn-share"
+                                onClick={() => openShare(brief)}
+                              >
+                                Share
+                              </button>
                               <button
                                 type="button"
                                 className="br-btn br-btn-sm br-icon-btn"
@@ -570,6 +609,16 @@ export default function SavedBriefsPage() {
         error={metaError}
         onClose={() => setSettingsBrief(null)}
         onSave={handleSaveMeta}
+      />
+
+      <ShareModal
+        isOpen={Boolean(shareBrief)}
+        onClose={() => setShareBrief(null)}
+        briefId={shareBrief?._id}
+        authToken={authToken}
+        shareEnabled={Boolean(shareBrief?.shareEnabled)}
+        shareToken={shareBrief?.shareToken || ''}
+        shareUpdatedAt={shareBrief?.shareUpdatedAt || null}
       />
     </div>
   );

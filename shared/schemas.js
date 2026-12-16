@@ -198,6 +198,21 @@ export const BriefUpdateSchema = {
       }
     },
     assumptionLedger: { type: 'array', maxItems: 200, items: LedgerEntrySchema },
+    // Frozen public client request copied into a developer brief. Extra fields
+    // from the request board are accepted but discarded by the server.
+    sourceClientRequest: {
+      type: 'object',
+      additionalProperties: true,
+      properties: {
+        id: { type: 'string', maxLength: 120 },
+        projectTitle: { type: 'string', maxLength: 120 },
+        clientName: { type: 'string', maxLength: 80 },
+        projectType: { type: 'string', maxLength: 40 },
+        timeline: { type: 'string', maxLength: 120 },
+        budget: { type: 'string', maxLength: 120 },
+        summary: { type: 'string', maxLength: 2000 }
+      }
+    },
     note: { type: 'string', maxLength: 300 },
     autosave: { type: 'boolean' }
   }
@@ -242,6 +257,17 @@ export const DeveloperFeedbackCreateSchema = {
   properties: {
     targetSection: { type: 'string', maxLength: 80 },
     targetItemId: { type: 'string', maxLength: 120 },
+    comment: { type: 'string', minLength: 1, maxLength: 2000 },
+    source: { type: 'string', enum: ['text', 'voice'] },
+    kind: { type: 'string', enum: ['note', 'question', 'change_request'] }
+  }
+};
+
+export const DeveloperFeedbackReplySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['comment'],
+  properties: {
     comment: { type: 'string', minLength: 1, maxLength: 2000 },
     source: { type: 'string', enum: ['text', 'voice'] }
   }
@@ -383,6 +409,7 @@ export const validateAnalysisRecheck = ajv.compile(AnalysisRecheckSchema);
 export const validateBriefUpdate = ajv.compile(BriefUpdateSchema);
 export const validateBriefMetaUpdate = ajv.compile(BriefMetaUpdateSchema);
 export const validateDeveloperFeedbackCreate = ajv.compile(DeveloperFeedbackCreateSchema);
+export const validateDeveloperFeedbackReply = ajv.compile(DeveloperFeedbackReplySchema);
 export const validateDeveloperFeedbackStatus = ajv.compile(DeveloperFeedbackStatusSchema);
 export const validateAccessGrant = ajv.compile(AccessGrantSchema);
 export const validateClientResponsesSubmit = ajv.compile(ClientResponsesSubmitSchema);

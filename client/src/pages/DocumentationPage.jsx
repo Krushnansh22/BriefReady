@@ -162,7 +162,8 @@ const SECTIONS = [
           'Grant access to a registered client email in Share brief, then copy the private client review link.',
           'Clients sign in to answer open questions. The owner checks each reply and reviews proposed scope changes before applying them.',
           'Clients can approve a named version once its open decisions are resolved. The approval records who approved it and when.',
-          'Client review is read-only beyond those actions. Inline editing of scope, title, deadline, budget, and definition of done is hidden, and every brief write stays developer-only.'
+          'Client review is read-only beyond those actions. Inline editing of scope, title, deadline, budget, and definition of done is hidden, and brief-scope writes stay developer-only.',
+          'Developers and clients answer each other in the same project thread. A client can answer a developer question inline from the client workspace or dashboard; the project owner resolves the thread once scope is agreed.'
         ]
       },
       {
@@ -175,7 +176,7 @@ const SECTIONS = [
       {
         heading: 'Feedback',
         body: [
-          'Developers can submit written or voice feedback for individual sections. Feedback stays attached to the project for the owner to review.'
+          'Developers submit written or voice feedback for individual sections. Clients and owners can reply in the same thread, and the owner resolves it.'
         ]
       }
     ]
@@ -186,7 +187,7 @@ const SECTIONS = [
     icon: Briefcase,
     title: 'Clients and project requests',
     intro:
-      'Clients are external reviewers. They can describe what they need and answer questions, but they never edit a verified brief.',
+      'Clients are external reviewers and project owners. They can describe what they need, create and share their own projects, answer questions, and preview the developer view without editing verified scope.',
     blocks: [
       {
         heading: 'Posting a project request',
@@ -208,6 +209,14 @@ const SECTIONS = [
         body: [
           'Clients answer only the dedicated open questions from a private review link or a public share link.',
           'Answers arrive as pending client replies. The developer verifies and applies them or dismisses them. A client answer never becomes Confirmed on its own.'
+        ]
+      },
+      {
+        heading: 'Owning a project as a client',
+        body: [
+          'A client can create a project from the dashboard. The client becomes the owner and can share it with registered developers from the same Share dialog.',
+          'A client-owned project keeps the client workspace read-only for scope. Developers invited to it can answer questions and review the brief, while brief-scope edits stay with the developer analysis pipeline.',
+          'Ownership and account role are separate: a project can be owned by a client or a developer without merging the two identities.'
         ]
       },
       {
@@ -323,7 +332,7 @@ const SECTIONS = [
       {
         heading: 'Can a client edit the brief?',
         body: [
-          'No. Clients can answer dedicated questions, approve a named version, and send a separate change request. Inline editing and every brief-write route remain developer-only.'
+          'No. Clients answer dedicated questions, approve a named version, send a separate change request, and manage projects they own. Inline scope editing and brief-scope writes remain developer-only, so a client-owned project cannot rewrite confirmed scope.'
         ]
       },
       {

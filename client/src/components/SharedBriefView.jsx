@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { buildExecutiveSummary } from '../../../shared/briefState.js';
 import {
   CheckCircle2,
   UserCheck,
@@ -43,6 +44,7 @@ export default function SharedBriefView({ payload, onQuoteClick, onExport, onSub
   const [respondentName, setRespondentName] = useState(viewerName || '');
   const [submitState, setSubmitState] = useState('idle');
   const [submitError, setSubmitError] = useState(null);
+  const [showExecutiveSummary, setShowExecutiveSummary] = useState(false);
 
   if (!payload) {
     return (
@@ -116,6 +118,15 @@ export default function SharedBriefView({ payload, onQuoteClick, onExport, onSub
           </p>
         </div>
         <div className="br-shared-actions">
+          <button
+            type="button"
+            className="br-btn br-btn-sm"
+            aria-expanded={showExecutiveSummary}
+            aria-controls="br-shared-executive-summary"
+            onClick={() => setShowExecutiveSummary((visible) => !visible)}
+          >
+            {showExecutiveSummary ? 'Hide executive summary' : 'Show executive summary'}
+          </button>
           {onExport && (
             <button type="button" className="br-btn br-btn-sm br-btn-primary" onClick={() => onExport('pdf')}>
               Download PDF
@@ -128,6 +139,26 @@ export default function SharedBriefView({ payload, onQuoteClick, onExport, onSub
           )}
         </div>
       </header>
+
+      {showExecutiveSummary && (
+        <section
+          id="br-shared-executive-summary"
+          className="br-card br-shared-section"
+          aria-label="Executive summary"
+        >
+          <div className="br-card-header">
+            <strong>Executive summary</strong>
+            <span className="br-badge br-badge-mono">
+              {counts.confirmed ?? requirements.length} confirmed · {(counts.missing ?? missing.length) + (counts.unclear ?? unclear.length)} open
+            </span>
+          </div>
+          <div className="br-card-body">
+            <p style={{ margin: 0, lineHeight: 1.55 }}>
+              {payload.executiveSummary || buildExecutiveSummary(payload)}
+            </p>
+          </div>
+        </section>
+      )}
 
       <div className="br-summary-strip">
         <div className="br-stat-box" style={{ background: 'var(--status-confirmed-bg)' }}>
